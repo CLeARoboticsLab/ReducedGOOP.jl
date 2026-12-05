@@ -1,10 +1,10 @@
 """
-The manuscript's Fig 3 (§6.2): the local convergence of the study's solvers, as a focused study around one
+The manuscript's Fig 4 (§6.2): the local convergence of the study's solvers, as a focused study around one
 solution.
 
 For one instance of each objective class of the random GOOP study (`MonteCarlo_RandomGOOP.jl`, the same sampler
 and seeds, so the instance is one of Table 2's), each system (the study's reduced system, by default in
-Scholtes form, and the complete Scholtes form) and each ρ in `rhos` (1 and 0.1, as Fig 3 has them), with
+Scholtes form, and the complete Scholtes form) and each ρ in `rhos` (1 and 0.1, as Fig 4 has them), with
 the study's settings, among them each system's solver and linear solver (by default ProjectedLM with :normal
 for both):
 

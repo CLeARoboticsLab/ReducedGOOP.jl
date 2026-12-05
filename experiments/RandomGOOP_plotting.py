@@ -18,7 +18,7 @@ scholtes_scholtes_complete for the paired Scholtes run. The copies under the man
 
 With --local-convergence, <run_dir> is instead a RandomGOOP_local_convergence run (its traces.csv), and the
 script writes into <run_dir>/figures/:
-  local_convergence_<mode>.{png,pdf}   manuscript Fig 3: ‖K_ρ‖₂ of the runs from the starts around y*_ρ, at
+  local_convergence_<mode>.{png,pdf}   manuscript Fig 4: ‖K_ρ‖₂ of the runs from the starts around y*_ρ, at
                                        ρ = 1.0 and 0.1, one row per class, against the Newton step from the
                                        start (every run averaged at every step, a converged run held at its last residual), with the quadratic
                                        reference from the first step whose mean is below 1e-3; one figure per
@@ -70,7 +70,7 @@ SHORT = {"reduced_interior_point": "interior_point", "reduced_scholtes": "scholt
 # The manuscript uses the paired reduced and complete Scholtes systems.
 MAIN_PAIR = ("reduced_scholtes", "scholtes_complete")
 # The manuscript's file names for MAIN_PAIR's figures (manuscript/6_experiments.tex): Fig 2 is the per-ρ
-# figure; Fig 4 keeps the file name of its earlier number. Fig 3 (local_convergence_comparison.pdf, its earlier number too)
+# figure, Fig 3 the distances (SOLUTION_EQUIVALENCE_FIGURE). Fig 4 (local_convergence_comparison.pdf)
 # comes from a local-convergence run (--local-convergence, LOCAL_CONVERGENCE_FIGURE).
 MANUSCRIPT_FIGURES = {"timing_per_rho": "timing_per_rho.pdf"}
 SOLUTION_EQUIVALENCE_FIGURE = "solution_equivalence_count.pdf"
@@ -304,7 +304,7 @@ def write_table3(run, reduced, formulation, out_dir):
     return path
 
 
-# ── Fig 3: local convergence around a solution (RandomGOOP_local_convergence.jl) ──
+# ── Fig 4: local convergence around a solution (RandomGOOP_local_convergence.jl) ──
 
 # Legend label of the dashed reference; the caption gives its formula, ‖K_ρ(y + Δy_ρ)‖₂ = ‖K_ρ(y)‖₂², which
 # is too long for the legend row and would name only the reduced system.
@@ -312,7 +312,7 @@ QUADRATIC_REFERENCE = "quadratic reference"
 
 
 # Figs 3 and 4 are drawn at their printed width, the manuscript's text width (svjour3 smallextended,
-# 119 mm), so their text prints at 6.5–7.5 pt (your calls, 2026-10-29: Fig 3 in a 2 × 4 layout). A Fig 3
+# 119 mm), so their text prints at 6.5–7.5 pt (your calls, 2026-10-29: Fig 4 in a 2 × 4 layout). A Fig 4
 # panel is about 1 in wide, hence one y-label per row, column titles in place of x-labels, and one legend.
 PRINT_WIDTH = 4.55  # inches; the tight bounding box adds ≈ 0.12 in, so the PDF is ≈ 4.68 in wide
 PRINT_STYLE = {
@@ -696,8 +696,8 @@ def rho_label(rho):
 
 
 def write_timing_per_rho(run, reduced, formulation, fig_levels, out_dir):
-    # Drawn at the printed width like Fig 3: Newton steps (top row) and seconds (bottom row), one column per
-    # class, each row on one y axis; mean ± std curves in Fig 3's style (your calls, 2026-11-01).
+    # Drawn at the printed width like Fig 4: Newton steps (top row) and seconds (bottom row), one column per
+    # class, each row on one y axis; mean ± std curves in Fig 4's style (your calls, 2026-11-01).
     classes = [c for c in CLASS_ORDER if fig_levels.get(c) in levels_run(run, c)]
     if not classes:
         return []
@@ -770,9 +770,9 @@ def parse_levels(text):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("run_dir")
-    parser.add_argument("--fig-levels", default="quadratic=6,nonquadratic=6", help="K of Fig 2 (per ρ stage) and Fig 4, per class")
+    parser.add_argument("--fig-levels", default="quadratic=6,nonquadratic=6", help="K of Fig 2 (per ρ stage) and Fig 3, per class")
     parser.add_argument("--local-convergence", action="store_true", help="run_dir is a RandomGOOP_local_convergence run")
-    parser.add_argument("--mode", default="whole_iterate", help="--local-convergence: the sampling mode copied as the manuscript's Fig 3")
+    parser.add_argument("--mode", default="whole_iterate", help="--local-convergence: the sampling mode copied as the manuscript's Fig 4")
     args = parser.parse_args()
     if args.local_convergence:
         for path in write_local_convergence(args.run_dir, args.mode):

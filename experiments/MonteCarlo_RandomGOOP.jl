@@ -1,8 +1,8 @@
 """
 Monte Carlo comparison of the reduced and complete KKT systems on random GOOPs, for the manuscript's §6:
 Table 2 (system sizes and solve times), Table 3 (setup times), Fig 2 (Newton steps and solve time per ρ
-stage) and Fig 4 (‖z_complete − z_reduced‖₂). All of them come from one run, so they describe the same
-problems. Fig 3 (local convergence) comes from RandomGOOP_local_convergence.jl, on one instance per class of
+stage) and Fig 3 (‖z_complete − z_reduced‖₂). All of them come from one run, so they describe the same
+problems. Fig 4 (local convergence) comes from RandomGOOP_local_convergence.jl, on one instance per class of
 this study.
 
 For every objective class, number of preference levels K and sampled instance, solve from z = 0, down
@@ -237,7 +237,7 @@ default_settings() = (;
     complete_linear_solver=:normal,              # as reduced_linear_solver
     eta_0=1e-4,                                  # initial damping for each ρ stage, shared by both systems
     epsilon_0=1e-10,                             # ε₀, the success tolerance on the unperturbed ‖K₀‖₂
-    fig3_rho=1e-13,
+    fig3_rho=1e-13,                              # comparing primal distances
     # Start of the legacy reduced system (5.2). Both Scholtes systems use initialize_scholtes!.
     positive_seed=1.0,                           # nonnegative variables
     positive_floor=1e-10,                        # floor for every nonnegative variable
@@ -516,7 +516,7 @@ function check_complete_kkt(record, systems, instance, settings)
 end
 
 """
-Fig 4's ‖z_complete − z_reduced‖₂: the two iterates at the end of the stage ρ = `fig3_rho`, so both are at
+Fig 3's ‖z_complete − z_reduced‖₂: the two iterates at the end of the stage ρ = `fig3_rho`, so both are at
 the same ρ (your call, 2026-10-30). `nothing` unless both solves were accepted.
 """
 function fig3_distance(reduced, complete, systems, settings)
@@ -1045,7 +1045,7 @@ function write_csv(path, header, rows)
 end
 
 """
-Figures and tables of a run (experiments/RandomGOOP_plotting.py: Tables 2 and 3, Figs 2–4, under their
+Figures and tables of a run (experiments/RandomGOOP_plotting.py: Tables 2 and 3, Figs 2 and 3, under their
 run names and, for the manuscript, under its file names), written to <directory>/figures/ from the CSV
 files. Runs the Python script with uv. A failure only warns, since results.jls and the CSV files are
 already saved; rerun with plot_results(directory).
@@ -1072,7 +1072,7 @@ The run's CSV files, read by experiments/RandomGOOP_plotting.py:
   solves.csv    one row per solve (system reduced, formulation scholtes or interior_point, the (5.2);
                 complete, scholtes_complete): accepted, solve time (the setup and every stage, no compilation),
                 the setup's part of it (solve_setup), Newton steps, ‖K₀‖₂ of the judged iterate, the
-                distance to the trial's reduced z, and Fig 4's distance between the two iterates at the end
+                distance to the trial's reduced z, and Fig 3's distance between the two iterates at the end
                 of the stage ρ = fig3_rho (distance_fig3)
   stages.csv    one row per ρ stage of every solve: Newton steps, solve time (no compilation, and with
                 exclude_gc_time no garbage collection), compile time, the garbage-collection time inside

@@ -356,9 +356,13 @@ function complete_solver_settings(settings, variant, mode)
         if !is_unicycle(settings) && variant === :quadratic
             eta_0, retry_eta = 3e-5, [1e-3, 3e-4, 1e-5]
             push!(fallbacks, (; eta_0=3e-5, proj_eps=1e-3))
-        elseif !is_unicycle(settings)
-            eta_0, retry_eta = 1e-3, [3e-4, 3e-5, 1e-5]
-            push!(fallbacks, (; eta_0=1e-3, rho_schedule=[1e-4; 1e-5; rho_schedule]))
+        elseif !is_unicycle(settings) # cosh
+            eta_0, retry_eta = 3e-5, [1e-4, 1e-5]
+            proj_eps = 1e-3
+            append!(fallbacks, [
+                (; eta_0=1e-5, positive_floor=1e-4),
+                (; eta_0=3e-5, proj_eps=3e-3, positive_floor=1e-4),
+            ])
         elseif variant === :cosh
             eta_0, retry_eta = 3e-4, [3e-5, 1e-4]
             proj_eps = 1e-3
