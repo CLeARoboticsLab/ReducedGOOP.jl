@@ -217,14 +217,15 @@ end
 
 """
 A :unicycle instance's initial guess: solve the same instance with the planar double integrator, from
-its yielding guess and at η₀ = guess_eta_0 (the double integrator's own best η₀, not the unicycle's),
-and read each knot of its best stage as a unicycle state. ψ is the direction of
+its yielding guess and with a double-integrator run's reduced solver settings for the objective
+(reduced_solver_settings, not the unicycle's), and read each knot of its best stage as a unicycle
+state. ψ is the direction of
 travel, clamped to the hard heading limit, or the lane heading where the car is nearly stopped; v is
 the velocity along ψ; a and ω are the changes between knots. Positions stay the double integrator's,
 so the guess need not satisfy the unicycle dynamics. Returns the guess and the double-integrator solve.
 """
 function double_integrator_guess(double_integrator, instance, settings)
-    (; dynamics, problem, flatten_parameters, reduced_kkt, reduced_workspace) = double_integrator
+    (; variant, dynamics, problem, flatten_parameters, reduced_kkt, reduced_workspace) = double_integrator
     # The sampled unicycle states [px, py, v, ψ] as double-integrator states [px, py, vx, vy].
     states = [[s[1], s[2], s[3] * cos(s[4]), s[3] * sin(s[4])] for s in instance.states]
     (; θ, initial_guess) = instance_inputs((; states), flatten_parameters, dynamics, settings)
@@ -233,7 +234,7 @@ function double_integrator_guess(double_integrator, instance, settings)
         problem,
         θ,
         initial_guess,
-        merge(settings, (; eta_0=settings.guess_eta_0));
+        reduced_solver_settings(merge(settings, (; dynamics_model=:planar_double_integrator)), variant.name);
         workspace=reduced_workspace,
         context="double integrator",
         io=devnull,
@@ -307,8 +308,10 @@ default_settings() = (;
     #! format: on
     max_inner_iters=1000,                        # Newton steps per ρ stage
     linear_solver=:normal,                       # ProjectedLMOptions.linear_solver
-    eta_0=1e-2,                                  # reduced solve's initial regularization η at each ρ
-    guess_eta_0=1e-2,                            # eta_0 of a :unicycle run's double-integrator guess solve
+    # Reduced solver overrides, a :unicycle run's guess solve included; nothing selects the defaults for each
+    # dynamics and objective (reduced_solver_settings).
+    eta_0=nothing,                               # initial regularization η at each ρ
+    proj_eps=nothing,                            # ProjectedLMOptions.proj_eps
     # Complete solver overrides; nothing selects the defaults for each dynamics, objective, and mode.
     complete_rho_schedule=nothing,
     complete_eta_0=nothing,
@@ -330,15 +333,34 @@ default_settings() = (;
 """
 Defaults that dynamics_model = :unicycle replaces, since it reads a state as [px, py, v, ψ]: P2 starts at
 2 m/s heading along its lane (+y), as the double integrator's vy = 2, and only its speed is perturbed.
-P1's defaults read the same in both models: 1.5 m/s heading along +x. The unicycle also has its own
-reduced eta_0. The shared control_bounds bound its accelerations [a, v·ω] in m/s². The complete
-solver parameters are resolved separately by complete_solver_settings.
+P1's defaults read the same in both models: 1.5 m/s heading along +x. The shared control_bounds bound
+its accelerations [a, v·ω] in m/s². The reduced and complete solver parameters are resolved separately
+by reduced_solver_settings and complete_solver_settings.
 """
 unicycle_defaults() = (; 
     base_initial_state2=[1.0, -5.0, 2.0, π/2], 
     perturbation_scale2=[0.3, 0.3, 0.15, 0.0],
-    eta_0 = 3e-5,
 )
+
+"""
+Resolve the reduced solver settings for an objective: the initial regularization η₀ at each ρ, the
+projection threshold proj_eps, and the σ floor s_floor of each stage's start (initialize_scholtes!).
+They were tuned at the 2e-4 RMS cutoff. The double integrator's cosh objective needs the larger η₀,
+and its quadratic objective loses trials with it.
+"""
+function reduced_solver_settings(settings, variant)
+    eta_0, proj_eps, s_floor = 1e-2, 1e-3, 1e-8
+    if is_unicycle(settings)
+        eta_0, proj_eps = 3e-5, 1e-8
+    elseif variant === :cosh
+        eta_0, s_floor = 3e-1, 1e-6
+    end
+    merge(settings, (;
+        eta_0=something(settings.eta_0, eta_0),
+        proj_eps=something(settings.proj_eps, proj_eps),
+        s_floor,
+    ))
+end
 
 """
 Resolve the complete solver settings for an objective and mode. The fixed-primal settings were
@@ -347,7 +369,7 @@ settings, with the same fixed physical trajectory and unrelaxed acceptance test.
 """
 function complete_solver_settings(settings, variant, mode)
     rho_schedule = settings.rho_schedule
-    eta_0 = settings.eta_0
+    eta_0 = reduced_solver_settings(settings, variant).eta_0
     retry_eta = is_unicycle(settings) ? [1e-6, 1e-5, 1e-4] : [1e-3, 1e-4, 1e-5]
     proj_eps = 1e-8
     fallbacks = NamedTuple[]
@@ -363,22 +385,15 @@ function complete_solver_settings(settings, variant, mode)
                 (; eta_0=1e-5, positive_floor=1e-4),
                 (; eta_0=3e-5, proj_eps=3e-3, positive_floor=1e-4),
             ])
-        elseif variant === :cosh
-            eta_0, retry_eta = 3e-4, [3e-5, 1e-4]
+        else # unicycle, quadratic and cosh
+            eta_0, retry_eta = 3e-5, Float64[]
             proj_eps = 1e-3
             append!(fallbacks, [
-                (; eta_0=3e-4, rho_schedule=[1e-8, 1e-9, 1e-10, 1e-11]),
+                (; eta_0=3e-5, proj_eps=3e-3, positive_floor=1e-4),
                 (; eta_0=3e-5, proj_eps=3e-3),
-                (; eta_0=3e-4, positive_floor=1e-4),
-                (; eta_0=3e-5, positive_floor=1e-4),
-                (; eta_0=6e-5, rho_schedule=[3e-6; rho_schedule]),
-                (; eta_0=3e-5, positive_floor=1e-5),
-                (; eta_0=6e-5, proj_eps=3e-3, positive_floor=1e-4),
+                (; eta_0=1e-5, proj_eps=3e-3),
+                (; eta_0=1e-4, proj_eps=3e-3),
             ])
-        else
-            eta_0, retry_eta = 3e-4, [3e-5, 1e-4]
-            proj_eps = 1e-3
-            push!(fallbacks, (; eta_0=3e-5, positive_floor=1e-4))
         end
     end
     if !isnothing(settings.retry_eta)
@@ -466,7 +481,7 @@ function build_double_integrator(variant, settings)
     flush(stdout)
     reduced_kkt = ReducedGOOP.generate_slacked_scholtes_reduced_kkt_system(problem; codegen=:fast_differentiation)
     reduced_workspace = ReducedGOOP.NewtonStepWorkspace(reduced_kkt, settings.linear_solver) # (build_systems)
-    (; dynamics, problem, flatten_parameters, reduced_kkt, reduced_workspace)
+    (; variant, dynamics, problem, flatten_parameters, reduced_kkt, reduced_workspace)
 end
 
 """
@@ -547,7 +562,8 @@ function jit_warmup(systems, modes, instance, dynamics, settings, check_settings
     flush(stdout)
     seconds = @elapsed begin
         context = "warm-up, $(variant.name)"
-        reduced = solve_reduced(reduced_kkt, problem, θ, initial_guess, settings; workspace=reduced_workspace, context, io=devnull)
+        reduced_settings = reduced_solver_settings(settings, variant.name)
+        reduced = solve_reduced(reduced_kkt, problem, θ, initial_guess, reduced_settings; workspace=reduced_workspace, context, io=devnull)
         for formulation in formulations, (mode, complete_settings) in zip(modes, check_settings)
             start = complete_initialization(formulation, reduced.output, θ, complete_settings)
             solve_complete(
@@ -589,7 +605,8 @@ function solve_reduced_kkt(systems, trial, instance, dynamics, num_checks, setti
         k₀_range(double_integrator_solve.validation),
     )
     context = trial_context(trial, variant.name)
-    reduced = solve_reduced(reduced_kkt, problem, θ, initial_guess, settings; workspace=reduced_workspace, context)
+    reduced_settings = reduced_solver_settings(settings, variant.name)
+    reduced = solve_reduced(reduced_kkt, problem, θ, initial_guess, reduced_settings; workspace=reduced_workspace, context)
     println(
         reduced_verdict(reduced, settings),
         reduced.accepted ? " Running its $num_checks complete checks." : " Skipping its $num_checks complete checks.",
@@ -710,12 +727,15 @@ function run(; overrides=(;))
     println(tolerance_line(settings))
     for variant in variants
         systems = build_systems(variant, builders, dynamics, settings)
+        reduced_settings = reduced_solver_settings(settings, variant.name)
+        reduced_solver = (; reduced_settings.rho_schedule, reduced_settings.eta_0, reduced_settings.proj_eps, reduced_settings.s_floor)
         check_settings = [complete_solver_settings(settings, variant.name, mode.name) for mode in modes]
         complete_solver = [
             (; mode=mode.name, opts.rho_schedule, opts.eta_0, opts.retry_eta, opts.proj_eps, opts.fallbacks)
             for (mode, opts) in zip(modes, check_settings)
         ]
-        push!(metadata, merge(systems.metadata, (; complete_solver)))
+        push!(metadata, merge(systems.metadata, (; reduced_solver, complete_solver)))
+        println(reduced_solver_line(variant.name, reduced_solver))
         foreach(opts -> println(complete_solver_line(variant.name, opts)), complete_solver)
         jit_warmup(systems, modes, first(instances), dynamics, settings, check_settings)
         # Warm-up results are discarded; every measured trial rebuilds its starts.
@@ -885,6 +905,10 @@ end
 "The acceptance tolerances, printed before the first solve and on the report's summary page."
 tolerance_line(settings) = "Tolerances: reduced ‖K₀‖/√m ≤ $(compact(settings.tol)), complete ‖K₀‖/√m ≤ $(compact(settings.complete_tol))"
 
+reduced_solver_line(variant, opts) =
+    "Reduced :$variant | ρ = $(opts.rho_schedule) | η₀ = $(opts.eta_0) | projection ε = $(opts.proj_eps)" *
+    " | σ floor = $(get(opts, :s_floor, 1e-8))"
+
 complete_solver_line(variant, opts) =
     "Complete :$variant, :$(opts.mode) | ρ = $(opts.rho_schedule) | η₀ = $(opts.eta_0) | retry η = $(opts.retry_eta)" *
     " | projection ε = $(get(opts, :proj_eps, 1e-8)) | $(length(get(opts, :fallbacks, ()))) fallback(s)"
@@ -987,8 +1011,8 @@ end
 
 """
 ProjectedLM options for one ρ stage of any solve, reduced or complete. The solve supplies ρ, the
-acceptance tolerance `tol` (an RMS) and the initial η. The complete solver may set its own projection
-threshold. The reduced solver uses proj_eps = 1e-8.
+acceptance tolerance `tol` (an RMS) and the initial η. The projection threshold is `settings.proj_eps`,
+from reduced_solver_settings for the reduced solves and from complete_solver_settings for the complete solves.
 `record_convergence` returns the histories the stage's trace is made of (solver_history).
 """
 function solver_options(settings; ρ, tol, eta, residual_scale)
@@ -1123,6 +1147,7 @@ function solve_reduced(reduced_kkt, problem, θ, initial_guess, settings; worksp
             eq_cols,
             eq,
             preference_slacks=stage_preference_slacks,
+            settings.s_floor,
         )
         options = solver_options(settings; ρ, tol=settings.tol, eta=settings.eta_0, residual_scale)
         timed = @timed ReducedGOOP.solve(ReducedGOOP.ProjectedLM(), reduced_kkt, θ; z₀=w₀, options, workspace)
@@ -2175,6 +2200,7 @@ function summary_page(data, directory)
 
     heading!("Settings")
     for m in data.metadata
+        hasproperty(m, :reduced_solver) && monospace!(reduced_solver_line(m.variant, m.reduced_solver))
         hasproperty(m, :complete_solver) || continue
         foreach(opts -> monospace!(complete_solver_line(m.variant, opts)), m.complete_solver)
     end
