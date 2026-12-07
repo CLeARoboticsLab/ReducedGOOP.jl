@@ -332,30 +332,12 @@ PRINT_STYLE = {
 
 # The panels: the reduced and the complete system at ρ = 1 and 0.1, one row per class.
 LOCAL_PANELS = (("reduced", 1.0), ("reduced", 0.1), ("complete", 1.0), ("complete", 0.1))
-# The quadratic reference starts at the first step whose mean ‖K_ρ‖₂ is below this (your call, 2026-11-11; it was
-# step 2 in every panel before): the reduced runs reach the fast phase later than the complete ones.
-REFERENCE_BELOW = 1e-3
-# Per-panel exceptions, keyed by LOCAL_PANELS' (system, ρ), in every row and mode (your calls, 2026-11-11):
-# x_max, the last step shown (the longer runs' tails are cut off); reference_start, the step the quadratic
-# reference starts from in place of the REFERENCE_BELOW rule.
-LOCAL_PANEL_OPTIONS = {("reduced", 0.1): {"x_max": 12}, ("complete", 0.1): {"reference_start": 2}}
-# Exceptions for one panel, keyed by (class, system, ρ), in both modes; they take precedence over the row-wide ones.
-LOCAL_CLASS_PANEL_OPTIONS = {
-    ("nonquadratic", "reduced", 1.0): {"reference_start": 5},
-    ("nonquadratic", "reduced", 0.1): {"reference_start": 6},
-    ("quadratic", "reduced", 0.1): {"reference_start": 5},
-}
-
-
-# Reference anchors for the manuscript's whole-iterate panels.
-LOCAL_WHOLE_ITERATE_REFERENCE_STARTS = {
-    ("quadratic", "reduced", 0.1): 4,
-    ("nonquadratic", "reduced", 0.1): 4,
-    ("quadratic", "complete", 1.0): 5,
-    ("quadratic", "complete", 0.1): 6,
-    ("nonquadratic", "complete", 1.0): 5,
-    ("nonquadratic", "complete", 0.1): 5,
-}
+# The quadratic reference starts at the last step before the mean ‖K_ρ‖₂ first falls below this, in every panel:
+# past the level phase and before the residual is small.
+REFERENCE_ABOVE = 1e-5
+# Per-panel options, keyed by LOCAL_PANELS' (system, ρ), in every row and mode (your calls, 2026-11-11):
+# x_max, the last step shown (the longer runs' tails are cut off).
+LOCAL_PANEL_OPTIONS = {("reduced", 0.1): {"x_max": 12}}
 
 
 def local_curves(rows, mode, class_name, system, rho):
@@ -370,7 +352,7 @@ def local_curves(rows, mode, class_name, system, rho):
     return [np.log10(np.maximum([v for _, v in sorted(points)], 1e-300)) for points in by_start.values()]
 
 
-def plot_local_panel(ax, curves, color, label, x_max=None, reference_start=None):
+def plot_local_panel(ax, curves, color, label, x_max=None):
     # Mean ± std at each step from the start over ALL the runs: a run stops once it converges and is held at its
     # last residual from then on, so the runs that finish early do not leave the average (which would otherwise
     # rise or stall at the steps where they drop out).
@@ -382,12 +364,11 @@ def plot_local_panel(ax, curves, color, label, x_max=None, reference_start=None)
     std = np.array([np.std(v) for v in columns])
     ax.fill_between(x, mean - std, mean + std, color=color, alpha=0.25, linewidth=0.4, edgecolor=color)
     ax.plot(x, mean, color=color, linewidth=1.1, marker="o", markersize=2.2, label=label)
-    # Quadratic-rate reference r_{k+1} = r_k² from the mean at `reference_start`, or else at the first step where it
-    # is below REFERENCE_BELOW (the mean of log10 ‖K_ρ‖₂, as plotted): the order of magnitude doubles each step,
-    # drawn to the last step; added as an artist, so the shared y axis clips it. None if the mean never gets there
-    # before the last step.
-    below = np.flatnonzero(mean < math.log10(REFERENCE_BELOW))
-    start = reference_start if reference_start is not None else (below[0] if len(below) else len(x))
+    # Quadratic-rate reference r_{k+1} = r_k² from the mean at the last step before the mean (of log10 ‖K_ρ‖₂, as
+    # plotted) first falls below REFERENCE_ABOVE: the order of magnitude doubles each step, drawn to the last step;
+    # added as an artist, so the shared y axis clips it. None if the mean never falls below it.
+    below = np.flatnonzero(mean < math.log10(REFERENCE_ABOVE))
+    start = below[0] - 1 if len(below) and below[0] > 0 else len(x)
     if start < len(x) - 1 and mean[start] < 0:
         reference = mean[start] * 2.0 ** np.arange(len(x) - start)
         ax.add_artist(Line2D(x[start:], reference, color="#555555", linestyle="--", linewidth=0.8, label=QUADRATIC_REFERENCE))
@@ -502,12 +483,7 @@ def write_local_convergence(run_dir, manuscript_mode):
                         ax.text(0.5, 0.5, f"no {system} runs at $\\rho = {rho:g}$", ha="center", va="center", transform=ax.transAxes)
                         continue
                     color, label = (REDUCED_COLOR, "Reduced KKT") if is_reduced else (COMPLETE_COLOR, "Complete KKT")
-                    options = {**LOCAL_PANEL_OPTIONS.get((system, rho), {}), **LOCAL_CLASS_PANEL_OPTIONS.get((class_name, system, rho), {})}
-                    if mode == "whole_iterate":
-                        options["reference_start"] = LOCAL_WHOLE_ITERATE_REFERENCE_STARTS.get(
-                            (class_name, system, rho), options.get("reference_start")
-                        )
-                    plot_local_panel(ax, curves, color, label, **options)
+                    plot_local_panel(ax, curves, color, label, **LOCAL_PANEL_OPTIONS.get((system, rho), {}))
                 K = levels[class_name]
                 axes[row][0].set_ylabel(f"{'Quadratic' if class_name == 'quadratic' else 'Nonquadratic'}, $K = {K}$\n" + r"$\log_{10}$ residual")
             axes[0][0].yaxis.set_major_locator(MaxNLocator(nbins=4, integer=True))
