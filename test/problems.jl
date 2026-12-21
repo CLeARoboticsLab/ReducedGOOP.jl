@@ -401,7 +401,7 @@ source's ladder 1, 0.1, …, 1e-10), with the other options given.
 """
 function plm_solve(k, x; ρ_schedule = [10.0^(-j) for j in 0:10], kwargs...)
     RG.solve(RG.ProjectedLM(), k, θ0; z₀ = scholtes_start(k, x, first(ρ_schedule)),
-        options = RG.ProjectedLMOptions(; ρ_schedule, kwargs...))
+        options = RG.LMOptions(; ρ_schedule, kwargs...))
 end
 plm_solve(p::NamedTuple; kwargs...) = plm_solve(scholtes_kkt(p), p.z0; kwargs...)
 
@@ -492,7 +492,7 @@ prob_single = sproblem(ni = [1, 1],
 
 # ── The solvers' problems ───────────────────────────────────────────────────────────────────────────
 
-const SOLVERS = ((RG.PDIP(), RG.PDIPOptions), (RG.ProjectedLM(), RG.ProjectedLMOptions))
+const SOLVERS = ((RG.PDIP(), RG.PDIPOptions), (RG.ProjectedLM(), RG.LMOptions))
 
 "A one-player, one-level problem without constraints: min `objective(x)` over x ∈ ℝ."
 function free_problem(objective)

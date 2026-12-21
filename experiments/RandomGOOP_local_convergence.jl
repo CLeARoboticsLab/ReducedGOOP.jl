@@ -5,8 +5,7 @@ solution.
 For one instance of each objective class of the random GOOP study (`MonteCarlo_RandomGOOP.jl`, the same sampler
 and seeds, so the instance is one of Table 2's), each system (the study's reduced system, by default in
 Scholtes form, and the complete Scholtes form) and each ρ in `rhos` (1 and 0.1, as Fig 4 has them), with
-the study's settings, among them each system's solver and linear solver (by default ProjectedLM with :normal
-for both):
+the study's solver settings (by default ConstrainedLM for both):
 
  1. the center y*_ρ: the system's solution at ρ, from the study's cold start at z = 0 down the stages in `rhos`,
     each to ‖K_ρ‖₂ < `tol_inner` (`centers`);
@@ -16,7 +15,8 @@ for both):
                         the complete system get the same primal offsets;
       `:whole_iterate`  every coordinate moves, by an offset δ drawn uniformly from the ball of `radius` in all
                         of z: additively, z_k + δ_k, except the sign box (`nonnegative_dims`), which moves
-                        relatively, z_k·exp(δ_k), so every start stays positive (whole_iterate_starts);
+                        relatively, z_k·exp(δ_k). For CLM, replace exact zeros on the sign box with
+                        the study's positive_floor before this multiplication (whole_iterate_starts);
  3. the system's solver held at ρ from every start (`ReducedGOOP.solve_multi`; `tol = 0`, so a run stops
     only at ‖K_ρ‖₂ < `tol_inner`, at a line-search failure or after `max_inner_iters` steps), recording ‖K_ρ‖₂ at
     every iterate.
@@ -81,15 +81,21 @@ start_rng(settings, class_index, rho_index, mode) =
     Xoshiro(settings.seed + 1000class_index + 10rho_index + findfirst(==(mode), (:primal_only, :whole_iterate)))
 
 """
-`m` starts around `center`, a full iterate positive on `kkt.nonnegative_dims`, that move every coordinate: an
-offset δ drawn uniformly from the ball of `radius` in all of z (a Gaussian direction scaled to `radius · U^(1/d)`,
-as `ReducedGOOP.ball_starts` draws), applied additively, z_k + δ_k, except on the sign box, where it is applied
-relatively, z_k·exp(δ_k). Every start is then positive on the sign box with no redraw, also where `center` is
-close to 0 there (as at a Scholtes solution at small ρ, whose products σ ⊙ γ, ũ ⊙ ϕ ≤ ρ𝟙 leave one factor near 0),
-and the two systems get the same rule.
+Draw offsets δ uniformly from the ball of `radius`. Use z_k + δ_k on unrestricted coordinates and
+z_k·exp(δ_k) on nonnegative coordinates. For CLM use positive_floor·exp(δ_k) when z_k = 0,
+so a zero coordinate varies across starts without changing the solution used as the center.
 """
-function whole_iterate_starts(kkt, center, m; radius, rng)
-    all(>(0), view(center, kkt.nonnegative_dims)) || throw(ArgumentError("center must be positive on nonnegative_dims"))
+function whole_iterate_starts(kkt, center, m; radius, rng, positive_floor = nothing)
+    if isnothing(positive_floor)
+        all(>(0), view(center, kkt.nonnegative_dims)) || throw(ArgumentError("center must be positive on nonnegative_dims"))
+    else
+        all(>=(0), view(center, kkt.nonnegative_dims)) || throw(ArgumentError("center must be nonnegative on nonnegative_dims"))
+        isfinite(positive_floor) && positive_floor > 0 || throw(ArgumentError("positive_floor must be finite and positive"))
+        center = copy(center)
+        for k in kkt.nonnegative_dims
+            iszero(center[k]) && (center[k] = positive_floor)
+        end
+    end
     d = kkt.variable_dimension
     signed = falses(d)
     signed[kkt.nonnegative_dims] .= true
@@ -101,15 +107,18 @@ function whole_iterate_starts(kkt, center, m; radius, rng)
 end
 
 "The starts of `mode` around `center`: `ReducedGOOP.ball_starts` for :primal_only, whole_iterate_starts for :whole_iterate."
-function starts_around(kkt, center, mode, settings, rng)
-    mode === :primal_only && return ReducedGOOP.ball_starts(kkt, center, settings.num_starts; settings.radius, mode, rng)
-    whole_iterate_starts(kkt, center, settings.num_starts; settings.radius, rng)
+function starts_around(formulation, center, mode, settings, study, rng)
+    (; kkt, solver) = formulation
+    constrainedLM = solver === :constrained_lm
+    if mode === :primal_only
+        return ReducedGOOP.ball_starts(kkt, center, settings.num_starts; settings.radius, mode, rng, allow_zero=constrainedLM)
+    end
+    whole_iterate_starts(kkt, center, settings.num_starts; settings.radius, rng, positive_floor=constrainedLM ? study.positive_floor : nothing)
 end
 
 """
-Options of a run of `formulation`'s solver held at ρ: the study's stage options (MonteCarlo_RandomGOOP.stage_options:
-its linear solver and η) with no ‖K₀‖ stop (tol = 0), so the run ends at ‖K_ρ‖₂ < tol_inner, and with the
-per-step histories the traces are made of (record_convergence, which the study's timed stages leave off).
+Use the linear solver and damping rule from `MonteCarlo_RandomGOOP.stage_options` at fixed ρ.
+Disable the ‖K₀‖ stop (tol = 0) so the run ends at ‖K_ρ‖₂ < tol_inner and record the per-step histories.
 """
 function fixed_rho_options(formulation, settings, study, ρ)
     options = MRG.stage_options(formulation, study, ρ)
@@ -164,7 +173,7 @@ function run(; overrides=(;))
                 push!(center_rows, (class.name, num_levels, system, ρ, kkt.variable_dimension, length(kkt.primal_dims), norm(residual)))
                 for mode in settings.modes
                     rng = start_rng(settings, class_index, rho_index, mode)
-                    starts = starts_around(kkt, center, mode, settings, rng)
+                    starts = starts_around(formulation, center, mode, settings, study, rng)
                     # A run is accepted when it reaches ‖K_ρ‖₂ < tol_inner; solve_multi keeps those, with their
                     # starts, and merges their primal points.
                     accept(r) = r.termination_reason === :inner_tolerance_reached

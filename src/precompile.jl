@@ -24,7 +24,7 @@
         kkt = generate_slacked_scholtes_reduced_kkt_system(goop)
         z₀ = initialize_scholtes!(zeros(kkt.variable_dimension), kkt, Float64[], [0.0, 0.0], 1.0; warm = false)
         for linear_solver in (:normal, :klu, :ldl)
-            solve(ProjectedLM(), kkt, Float64[]; z₀, options = ProjectedLMOptions(; linear_solver, record_convergence = true))
+            solve(ProjectedLM(), kkt, Float64[]; z₀, options = LMOptions(; linear_solver, record_convergence = true))
         end
         reduced = generate_slacked_reduced_kkt_system(goop)
         solve(PDIP(), reduced, Float64[]; z₀ = [0.0, 0.0], options = PDIPOptions(; record_convergence = true))

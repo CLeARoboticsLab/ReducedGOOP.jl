@@ -9,7 +9,7 @@
     solve_multi(solver, kkt, θ, starts; options, accept = r -> r.status === :solved, dedupe_tol = 1e-4)
         -> (; points, results, starts, assignment, rejected)
 
-`solve(solver, kkt, θ; z₀, options)` from every start, for `solver` `PDIP()` or `ProjectedLM()` (`options` of
+`solve(solver, kkt, θ; z₀, options)` from every start, for `PDIP()`, `ProjectedLM()` or `ConstrainedLM()` (`options` of
 its type, by default its defaults). A start is a full iterate (length `kkt.variable_dimension`), used as given,
 or a primal point (length of `kkt.primal_dims`): the Scholtes system is then started by `initialize_scholtes!`
 (its cold start, at the first ρ of `options.ρ_schedule`), every other system by the solver's own start for
@@ -59,7 +59,8 @@ end
 
 "The options `solve_multi` uses when none are given: the solver's defaults."
 _default_options(::PDIP) = PDIPOptions()
-_default_options(::ProjectedLM) = ProjectedLMOptions()
+_default_options(::ProjectedLM) = LMOptions()
+_default_options(::ConstrainedLM) = LMOptions(; linear_solver = :constrained_lm)
 
 """
 The `z₀` of one start of `solve_multi`: a full iterate as given, a primal point as given (the solver fills the
@@ -84,15 +85,18 @@ end
 
 """
     ball_starts(kkt, center, m; radius = 1.0, mode = :primal_only, rng = Random.default_rng(),
-                max_tries = 1000) -> Vector{Vector{Float64}}
+                max_tries = 1000, allow_zero = false) -> Vector{Vector{Float64}}
 
 `m` full iterates drawn uniformly from the ball of `radius` around `center`, a full iterate (typically a
 solution), for `solve_multi`:
 
   - `mode = :primal_only`: the ball in the primal coordinates `kkt.primal_dims`; every other coordinate keeps
     `center`'s value;
-  - `mode = :whole_iterate`: the ball in all of z; a draw that leaves a coordinate of `kkt.nonnegative_dims` at
-    or below 0 is rejected (the solvers need them positive), and after `max_tries · m` draws it is an error.
+  - `mode = :whole_iterate`: the ball in all of z. Reject draws that violate the sign bounds.
+    Stop after `max_tries · m` draws.
+
+The center and draws must be positive on `kkt.nonnegative_dims`. Set `allow_zero = true` for
+constrained LM, which accepts nonnegative coordinates.
 
 A draw is `center` plus a Gaussian direction scaled to the length `radius · U^(1/d)`, with U uniform on [0, 1]
 and d the ball's dimension: uniform in the ball, so in high dimension most draws lie close to its surface. Two
@@ -107,6 +111,7 @@ function ball_starts(
     mode::Symbol = :primal_only,
     rng = Random.default_rng(),
     max_tries = 1000,
+    allow_zero = false,
 )
     mode in (:primal_only, :whole_iterate) ||
         throw(ArgumentError("mode must be :primal_only or :whole_iterate, got $mode"))
@@ -115,8 +120,9 @@ function ball_starts(
     )
     radius > 0 || throw(ArgumentError("radius must be positive, got $radius"))
     c = Float64.(collect(center))
-    all(>(0), view(c, kkt.nonnegative_dims)) ||
-        throw(ArgumentError("center must be positive on nonnegative_dims."))
+    in_bounds = allow_zero ? >=(0) : >(0)
+    all(in_bounds, view(c, kkt.nonnegative_dims)) ||
+        throw(ArgumentError("center violates the sign bounds on nonnegative_dims."))
     dims = mode === :primal_only ? collect(kkt.primal_dims) : collect(1:(kkt.variable_dimension))
     d = length(dims)
     starts = Vector{Vector{Float64}}()
@@ -125,13 +131,13 @@ function ball_starts(
         draws += 1
         draws > max_tries * m && throw(
             ArgumentError(
-                "could not draw $m starts positive on nonnegative_dims in $(max_tries * m) draws; use a smaller radius or mode = :primal_only.",
+                "could not draw $m starts satisfying the sign bounds in $(max_tries * m) draws; use a smaller radius or mode = :primal_only.",
             ),
         )
         direction = randn(rng, d)
         z = copy(c)
         z[dims] .+= direction .* (radius * rand(rng)^(1 / d) / norm(direction))
-        all(>(0), view(z, kkt.nonnegative_dims)) && push!(starts, z)
+        all(in_bounds, view(z, kkt.nonnegative_dims)) && push!(starts, z)
     end
     starts
 end

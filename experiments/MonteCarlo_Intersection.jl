@@ -307,11 +307,11 @@ default_settings() = (;
     rho_schedule          = [1e-2, 1e-3, 1e-4, 1e-5, 1e-6, 1e-7, 1e-8, 1e-9], # reduced system
     #! format: on
     max_inner_iters=1000,                        # Newton steps per ρ stage
-    linear_solver=:normal,                       # ProjectedLMOptions.linear_solver
+    linear_solver=:normal,                       # LMOptions.linear_solver
     # Reduced solver overrides, a :unicycle run's guess solve included; nothing selects the defaults for each
     # dynamics and objective (reduced_solver_settings).
     eta_0=nothing,                               # initial regularization η at each ρ
-    proj_eps=nothing,                            # ProjectedLMOptions.proj_eps
+    proj_eps=nothing,                            # LMOptions.proj_eps
     # Complete solver overrides; nothing selects the defaults for each dynamics, objective, and mode.
     complete_rho_schedule=nothing,
     complete_eta_0=nothing,
@@ -1016,7 +1016,7 @@ from reduced_solver_settings for the reduced solves and from complete_solver_set
 `record_convergence` returns the histories the stage's trace is made of (solver_history).
 """
 function solver_options(settings; ρ, tol, eta, residual_scale)
-    ReducedGOOP.ProjectedLMOptions(;
+    ReducedGOOP.LMOptions(;
         ρ_schedule=[Float64(ρ)],
         max_inner_iters=settings.max_inner_iters,
         tol=tol * residual_scale,

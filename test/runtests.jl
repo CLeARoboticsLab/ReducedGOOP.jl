@@ -1,7 +1,7 @@
 # runtests.jl -- the test suite in four parts; the problems and helpers are in problems.jl.
 #
 #   1. Construction  each generator builds the system the manuscript defines (no solver)
-#   2. Mechanics     what PDIP and ProjectedLM do at each step, on small problems
+#   2. Mechanics     what PDIP, ProjectedLM and ConstrainedLM do at each step, on small problems
 #   3. Solutions     each system, solved by its solver, reaches the right answer:
 #                      reduced (5.2), quasi           PDIP           known solutions (3.1), the coupled game (3.2)
 #                      reduced (5.2)                  ProjectedLM    the coupled game (3.2)
@@ -326,7 +326,7 @@ include(joinpath(@__DIR__, "problems.jl"))
                     @test_throws ArgumentError scholtes_start(k, result.x, 1e-10; warm = true, preference_slacks = invalid_seed)
                 end
                 for linear_solver in (:normal, :klu, :ldl)
-                    options = RG.ProjectedLMOptions(; linear_solver, ρ_schedule = [1e-10], max_inner_iters = 2, tol = 0.0,
+                    options = RG.LMOptions(; linear_solver, ρ_schedule = [1e-10], max_inner_iters = 2, tol = 0.0,
                         tol_inner = 0.0)
                     warm = RG.solve(RG.ProjectedLM(), k, θ0; z₀ = w0, options)
                     @test warm.x == warm.z[k.primal_dims]
@@ -457,7 +457,7 @@ include(joinpath(@__DIR__, "problems.jl"))
             @test norm(K) == 0.0
             # One projected step of every linear solver keeps ϕ (and the rest of the sign box) positive.
             for linear_solver in (:normal, :klu, :ldl)
-                options = RG.ProjectedLMOptions(; ρ_schedule = [rho], max_inner_iters = 1, tol = 0.0, tol_inner = 0.0,
+                options = RG.LMOptions(; ρ_schedule = [rho], max_inner_iters = 1, tol = 0.0, tol_inner = 0.0,
                     linear_solver)
                 r = RG.solve(RG.ProjectedLM(), k, θ0; z₀ = w, options)
                 @test r.newton_steps == 1
@@ -661,7 +661,7 @@ include(joinpath(@__DIR__, "problems.jl"))
                 # Down a ρ chain from z = 0, one solve per stage, as experiments/MonteCarlo_RandomGOOP.jl does.
                 θ, z, scale = zeros(k.parameter_dimension), zeros(length(case.expected)), sqrt(k.kkt_dimension)
                 for ρ in (1.0, 1e-2, 1e-4, 1e-6, 1e-8, 1e-10)
-                    options = RG.ProjectedLMOptions(; ρ_schedule = [ρ], max_inner_iters = 1000, tol = 0.0,
+                    options = RG.LMOptions(; ρ_schedule = [ρ], max_inner_iters = 1000, tol = 0.0,
                         tol_inner = min(ρ, 1e-2) * scale, proj_eps = 1e-8, η = 1e-2, η_min = 1e-8, η_max = 1e4)
                     z = RG.solve(RG.ProjectedLM(), k, θ; z₀ = z, options).z
                 end
@@ -840,7 +840,7 @@ include(joinpath(@__DIR__, "problems.jl"))
     end
 end
 
-@testset "2. Solver mechanics: what PDIP and ProjectedLM do at each step" begin
+@testset "2. Solver mechanics: what PDIP, ProjectedLM and ConstrainedLM do at each step" begin
     "The Newton step, the line searches, ProjectedLM's η, stages and termination, the reported residuals, the starts and options each solver accepts, and warm starts, on small problems."
 
     @testset "the Newton step of every linear solver" begin
@@ -894,6 +894,97 @@ end
         @test δz == [0.0]
     end
 
+    @testset "ConstrainedLM solves the coupled step and releases an active nonnegativity constraint on restart" begin
+        # d₁ ≥ −1/4 forces d₂ = −(2 + d₁)/2 = −7/8. Clipping the free step would leave d₂ = −2/3.
+        J, z, idx = sparse([1.0 1.0]), [0.25, 0.0], [1]
+        d = zeros(2)
+        warm = RG._newton_step!(d, J, [2.0], :constrained_lm, 1.0; z, nonnegative_dims = idx)
+        @test d ≈ [-0.25, -0.875]
+        @test z[1] + d[1] == 0.0
+
+        z .+= d
+        RG._newton_step!(d, J, [-2.0], :constrained_lm, sqrt(2.0); z, nonnegative_dims = idx, warm)
+        cold = zeros(2)
+        RG._newton_step!(cold, J, [-2.0], :constrained_lm, sqrt(2.0); z, nonnegative_dims = idx)
+        @test d ≈ cold
+        @test d ≈ [0.5, 0.5]
+
+        # A small negative multiplier can still require a large step for a tiny Jacobian column.
+        small = zeros(1)
+        RG._newton_step!(small, sparse([5e-11;;]), [-1e-10], :constrained_lm, 1e-10;
+            z = [0.0], nonnegative_dims = idx)
+        @test only(small) ≈ 0.4
+
+        # A free coordinate that falls below zero by 1.5e-10 needs a new solve at unit step scale.
+        step = RG._newton_step!(d, sparse([1.0 0.0; 0.0 1.0]), [5e-10, 2.0], :constrained_lm, 1.0;
+            z = [1e-10, 0.0], nonnegative_dims = idx)
+        @test step.active[1]
+        @test d[1] == -1e-10
+
+        # A tiny change in d₁ changes the first residual enough to require solving for d₂ again.
+        J, r = sparse([1e10 1.0; 0.0 1.0]), [2.0, 1.0]
+        RG._newton_step!(d, J, r, :constrained_lm, sqrt(1e-3); z = [5e-11, 0.0], nonnegative_dims = [1])
+        @test d[1] == -5e-11
+        @test d[2] ≈ -2.5 / 2.001
+
+        # The two identical rows make JJᵀ singular, and 1 + μ rounds to 1.
+        J, r = sparse([1.0; 1.0;;]), [1e-9, 1e-9]
+        μ = sum(abs2, r)
+        d = zeros(1)
+        RG._newton_step!(d, J, r, :constrained_lm, sqrt(μ); z = [0.5], nonnegative_dims = [1])
+        @test only(d) ≈ -sum(r) / (2 + μ)
+        @test_throws ArgumentError RG._newton_step!(d, J, r, :constrained_lm, sqrt(μ))
+    end
+
+    @testset "ConstrainedLM accepts exact zeros and restarts damping at each ρ" begin
+        # For min x subject to x ≥ 0, K₁ = [1 − γ, x − σ, σγ + u − 1].
+        # From zero, the full step leaves x = σ = 0 and gives γ = u = 1/(1 + μ).
+        for k in (scholtes_kkt(prob_B), RG.generate_slacked_scholtes_complete_kkt_system(prob_B.goop))
+            z₀ = zeros(k.variable_dimension)
+            for initial_μ in (1e-8, 0.25)
+                options = RG.LMOptions(; ρ_schedule = [1.0], max_inner_iters = 1,
+                    linear_solver = :constrained_lm, initial_μ, record_convergence = true)
+                r = RG.solve(RG.ConstrainedLM(), k, θ0; z₀, options)
+                μ = initial_μ * sqrt(2.0)
+                @test r.step_size_history == [1.0]
+                @test only(r.η_history)^2 ≈ μ
+                @test r.z ≈ [0.0, 0.0, 1 / (1 + μ), 1 / (1 + μ)] rtol = 1e-12
+                @test r.η^2 ≈ min(μ, r.norm_K_ρ)
+                @test r.svd_fallbacks == 0
+            end
+            options = RG.LMOptions(; ρ_schedule = [1.0, 0.1], max_inner_iters = 1,
+                linear_solver = :constrained_lm, tol = 0.0, tol_inner = 0.0, record_convergence = true)
+            r = RG.solve(RG.ConstrainedLM(), k, θ0; z₀, options)
+            # Each stage records both residuals, but only the initial residual sets μ₀.
+            @test r.ρ_history == [1.0, 1.0, 0.1, 0.1]
+            @test r.η_history .^ 2 ≈ 1e-8 .* r.norm_K_ρ_history[1:2:end]
+
+            invalid = RG.LMOptions(; linear_solver = :constrained_lm, initial_μ = 0.0)
+            @test_throws ArgumentError RG.solve(RG.ConstrainedLM(), k, θ0; z₀, options = invalid)
+            starts = RG.ball_starts(k, z₀, 3; allow_zero = true, rng = Xoshiro(1))
+            @test all(s -> all(iszero, s[k.nonnegative_dims]), starts)
+            @test_throws ArgumentError RG.ball_starts(k, z₀, 3)
+            z₀[first(k.nonnegative_dims)] = -1.0
+            @test_throws ArgumentError RG.ball_starts(k, z₀, 3; allow_zero = true)
+            @test_throws ArgumentError RG.solve(RG.ConstrainedLM(), k, θ0; z₀)
+        end
+    end
+
+    @testset "ConstrainedLM keeps the smaller of μ and the new residual norm" begin
+        k = RG.generate_slacked_reduced_kkt_system(free_problem(x -> x^2))
+        options = RG.LMOptions(; ρ_schedule = [1.0], max_inner_iters = 2,
+            linear_solver = :constrained_lm, tol = 0.0, tol_inner = 0.0, record_convergence = true)
+        # With K_ρ = 2x, the first step leaves a residual below μ₀ from x = 1 and above μ₀ from x = 3.
+        for x in (1.0, 3.0)
+            r = RG.solve(RG.ConstrainedLM(), k, Float64[]; z₀ = [x], options)
+            μ₀ = 1e-8 * 2x
+            μ₁ = min(μ₀, r.norm_K_ρ_history[2])
+            @test (μ₁ < μ₀) == (x == 1.0)
+            @test r.η_history .^ 2 ≈ [μ₀, μ₁]
+            @test r.η^2 ≈ min(μ₁, r.norm_K_ρ)
+        end
+    end
+
     @testset "PDIP's fraction-to-the-boundary line search and the sparse QR steps" begin
         # On the reduced system (wide) and the complete one (square, and singular along the solve), whose J is
         # rank-deficient: :sparseQR_Jᵀ then takes the :svd step (a fallback), :sparseQR_J a least-squares step.
@@ -935,8 +1026,8 @@ end
     @testset "ProjectedLM's η along a solve, and a solve continued from its η" begin
         k = RG.generate_slacked_reduced_kkt_system(free_problem(x -> x^2))
         down = 1 - exp(-1.2)
-        for linear_solver in (:normal, :klu, :ldl)
-            options = RG.ProjectedLMOptions(; ρ_schedule = [1.0, 0.1], max_inner_iters = 1, tol = 0.0, tol_inner = 0.0,
+        for linear_solver in (:projected_lm, :normal, :klu, :ldl)
+            options = RG.LMOptions(; ρ_schedule = [1.0, 0.1], max_inner_iters = 1, tol = 0.0, tol_inner = 0.0,
                 linear_solver, η = 0.1, record_convergence = true)
             r = RG.solve(RG.ProjectedLM(), k, Float64[]; z₀ = [1.0], options)
             # K_ρ = 2x is linear: every full step lands where the model says (gain ratio 1), and η shrinks.
@@ -944,7 +1035,7 @@ end
             @test r.η_history ≈ [0.1, 0.1down]
             @test r.η ≈ 0.1down^2
             # A solve continues from the returned η.
-            options = RG.ProjectedLMOptions(; ρ_schedule = [0.01], max_inner_iters = 1, tol = 0.0, tol_inner = 0.0,
+            options = RG.LMOptions(; ρ_schedule = [0.01], max_inner_iters = 1, tol = 0.0, tol_inner = 0.0,
                 linear_solver, η = r.η, record_convergence = true)
             @test only(RG.solve(RG.ProjectedLM(), k, Float64[]; z₀ = r.z, options).η_history) == r.η
         end
@@ -956,7 +1047,7 @@ end
         complete = RG.generate_slacked_complete_kkt_system(goop; complementarity = :perturbed)
         scholtes = RG.generate_slacked_scholtes_reduced_kkt_system(goop)
         start(k, x) = k === scholtes ? scholtes_start(scholtes, x, 1.0; θ) : x
-        for k in (complete, scholtes), linear_solver in (:normal, :klu, :ldl)
+        for k in (complete, scholtes), linear_solver in (:projected_lm, :normal, :klu, :ldl)
             workspace = RG.NewtonStepWorkspace(k, linear_solver)
             # Two solves from two starts, each stage a call of its own from the last stage's iterate (as the random
             # GOOP study calls it): one workspace serves every call, across stages and solves, and with :normal
@@ -964,7 +1055,7 @@ end
             for x₀ in (zeros(4), [0.2, -0.3, 0.1, 0.4])
                 z_own = z_reused = start(k, x₀)
                 for ρ in (1.0, 1e-2, 1e-4, 1e-6)
-                    options = RG.ProjectedLMOptions(; ρ_schedule = [ρ], max_inner_iters = 50, tol = 1e-10, tol_inner = ρ,
+                    options = RG.LMOptions(; ρ_schedule = [ρ], max_inner_iters = 50, tol = 1e-10, tol_inner = ρ,
                         linear_solver)
                     own = RG.solve(RG.ProjectedLM(), k, θ; z₀ = z_own, options)
                     reused = RG.solve(RG.ProjectedLM(), k, θ; z₀ = z_reused, options, workspace)
@@ -979,7 +1070,21 @@ end
         workspace = RG.NewtonStepWorkspace(scholtes, :normal)
         @test_throws ArgumentError RG.solve(RG.ProjectedLM(), complete, θ; z₀ = zeros(4), workspace)
         @test_throws ArgumentError RG.solve(RG.ProjectedLM(), scholtes, θ; z₀ = start(scholtes, zeros(4)),
-            options = RG.ProjectedLMOptions(; linear_solver = :klu), workspace)
+            options = RG.LMOptions(; linear_solver = :klu), workspace)
+    end
+
+    @testset "LM detects convergence on the last permitted step at fixed ρ" begin
+        # For min x² from x = 1, one step reduces ‖K_ρ‖ from 2 to below 1e-6.
+        quadratic = RG.generate_slacked_reduced_kkt_system(free_problem(x -> x^2))
+        for (solver, linear_solver) in ((RG.ConstrainedLM(), :constrained_lm), (RG.ProjectedLM(), :projected_lm))
+            options = RG.LMOptions(; ρ_schedule = [1.0], max_inner_iters = 1, linear_solver,
+                tol = 0.0, tol_inner = 1e-6, record_convergence = true)
+            r = RG.solve(solver, quadratic, Float64[]; z₀ = [1.0], options)
+            @test r.termination_reason === :inner_tolerance_reached
+            @test r.newton_steps == length(r.step_size_history) == 1
+            @test r.norm_K_ρ < options.tol_inner
+            @test r.norm_K_ρ_history == [2.0, r.norm_K_ρ]
+        end
     end
 
     @testset "the stages and termination reasons of both solvers" begin
@@ -995,10 +1100,11 @@ end
             @test (r.status, r.termination_reason, r.newton_steps) == (:failed, :inner_tolerance_reached, 0)
             r = solve_from(quadratic, [1.0]; max_inner_iters = 0, tol = 0.0, record_convergence = true)
             @test (r.termination_reason, r.newton_steps) == (:max_inner_iters, 0)
-            @test isempty(r.norm_K_ρ_history)
+            @test r.norm_K_ρ_history == (solver isa RG.PDIP ? Float64[] : [r.norm_K_ρ])
             r = solve_from(quadratic, [1.0]; max_inner_iters = 1, tol = 0.0, tol_inner = 0.0, record_convergence = true)
             @test (r.termination_reason, r.newton_steps) == (:max_inner_iters, 1)
-            @test r.norm_K_ρ < only(r.norm_K_ρ_history)
+            @test r.norm_K_ρ_history == (solver isa RG.PDIP ? [2.0] : [2.0, r.norm_K_ρ])
+            @test r.norm_K_ρ < first(r.norm_K_ρ_history)
             # The returned iterate is judged again: a last step can meet tol after the last test before a step.
             r = solve_from(quadratic, [1.0]; max_inner_iters = 1, tol = 1e-6, tol_inner = 0.0)
             @test (r.status, r.termination_reason) == (:solved, :tolerance_reached)
@@ -1019,9 +1125,9 @@ end
         scholtes = RG.generate_slacked_scholtes_reduced_kkt_system(goop)
         θ = Float64[]
         runs = [(RG.PDIP(), RG.PDIPOptions, reduced, zeros(4)), (RG.PDIP(), RG.PDIPOptions, complete, zeros(4)),
-                (RG.ProjectedLM(), RG.ProjectedLMOptions, reduced, zeros(4)),
-                (RG.ProjectedLM(), RG.ProjectedLMOptions, complete, zeros(4)),
-                (RG.ProjectedLM(), RG.ProjectedLMOptions, scholtes, scholtes_start(scholtes, zeros(4), 1.0; θ))]
+                (RG.ProjectedLM(), RG.LMOptions, reduced, zeros(4)),
+                (RG.ProjectedLM(), RG.LMOptions, complete, zeros(4)),
+                (RG.ProjectedLM(), RG.LMOptions, scholtes, scholtes_start(scholtes, zeros(4), 1.0; θ))]
         for (solver, Options, k, z₀) in runs, tol in (1e-6, 0.0)
             r = RG.solve(solver, k, θ; z₀, options = Options(; ρ_schedule = [1.0, 1e-2, 1e-4], max_inner_iters = 30, tol))
             K = zeros(k.kkt_dimension)
@@ -1060,12 +1166,12 @@ end
         for options in (RG.PDIPOptions(; linesearch = :exact), RG.PDIPOptions(; linear_solver = :normal))
             @test_throws ArgumentError RG.solve(RG.PDIP(), k, θ; options)
         end
-        for options in (RG.ProjectedLMOptions(; linear_solver = :svd), RG.ProjectedLMOptions(; η = Inf),
-                        RG.ProjectedLMOptions(; η_min = 0.0), RG.ProjectedLMOptions(; η_min = 2.0, η_max = 1.0),
-                        RG.ProjectedLMOptions(; gain_low = 0.8, gain_high = 0.5),
-                        RG.ProjectedLMOptions(; gain_low = -0.1), RG.ProjectedLMOptions(; τ = 0.0),
-                        RG.ProjectedLMOptions(; τ = 1.0), RG.ProjectedLMOptions(; proj_eps = -1.0),
-                        RG.ProjectedLMOptions(; c = 0.0), RG.ProjectedLMOptions(; c = 1.0))
+        for options in (RG.LMOptions(; linear_solver = :svd), RG.LMOptions(; η = Inf),
+                        RG.LMOptions(; η_min = 0.0), RG.LMOptions(; η_min = 2.0, η_max = 1.0),
+                        RG.LMOptions(; gain_low = 0.8, gain_high = 0.5),
+                        RG.LMOptions(; gain_low = -0.1), RG.LMOptions(; τ = 0.0),
+                        RG.LMOptions(; τ = 1.0), RG.LMOptions(; proj_eps = -1.0),
+                        RG.LMOptions(; c = 0.0), RG.LMOptions(; c = 1.0))
             @test_throws ArgumentError RG.solve(RG.ProjectedLM(), k, θ; options)
         end
         # PDIP does not take the Scholtes system; ProjectedLM solves it.
@@ -1318,7 +1424,7 @@ end
                 k = RG.generate_slacked_reduced_kkt_system(case.problem)
                 θ, z, scale = zeros(k.parameter_dimension), zeros(length(case.expected)), sqrt(k.kkt_dimension)
                 for ρ in (1.0, 1e-2, 1e-4, 1e-6, 1e-8, 1e-10)
-                    options = RG.ProjectedLMOptions(; ρ_schedule = [ρ], max_inner_iters = 1000, tol = 0.0,
+                    options = RG.LMOptions(; ρ_schedule = [ρ], max_inner_iters = 1000, tol = 0.0,
                         tol_inner = min(ρ, 1e-2) * scale, proj_eps = 1e-8, η = 1e-2, η_min = 1e-8, η_max = 1e4)
                     z = RG.solve(RG.ProjectedLM(), k, θ; z₀ = z, options).z
                 end
@@ -1365,7 +1471,7 @@ end
             @test solutions[2].r.x ≈ [0.8, -0.8] atol = 1e-5
             # Restarted from its own solution at its last stage, prob_C's solve stays there.
             (; k, r) = solutions[2]
-            warm = RG.solve(RG.ProjectedLM(), k, θ0; z₀ = r.z, options = RG.ProjectedLMOptions(; ρ_schedule = [r.ρ], η = r.η))
+            warm = RG.solve(RG.ProjectedLM(), k, θ0; z₀ = r.z, options = RG.LMOptions(; ρ_schedule = [r.ρ], η = r.η))
             @test warm.status === :solved
             @test warm.x ≈ r.x atol = 1e-8
             @test warm.newton_steps <= r.newton_steps
@@ -1437,7 +1543,7 @@ end
 
         @testset "ProjectedLM solves the exact complete system" begin
             # The perturbed system is solved down a ρ chain in its own testset above.
-            options = RG.ProjectedLMOptions(;ρ_schedule=[1e-9],max_inner_iters=500,tol=1e-7,tol_inner=1e-10,
+            options = RG.LMOptions(;ρ_schedule=[1e-9],max_inner_iters=500,tol=1e-7,tol_inner=1e-10,
                 η=1e-4,η_max=1e4,proj_eps=1e-8)
             for levels in (2,3), players in (1,3), kind in (:quadratic,:nonlinear)
                 case = build_benchmark_problem(;num_players=players,levels,kind)
@@ -1465,7 +1571,7 @@ end
             kkt = exact(case.problem)
             complete = RG.solve(RG.ProjectedLM(), kkt, zeros(kkt.parameter_dimension);
                 z₀ = case.z₀,
-                options = RG.ProjectedLMOptions(; ρ_schedule = [1e-9], tol = 1e-9,
+                options = RG.LMOptions(; ρ_schedule = [1e-9], tol = 1e-9,
                     tol_inner = 1e-11, max_inner_iters = 500, η = 1e-6))
             reduced = solve_with_pdip(
                 case.problem,
@@ -1582,7 +1688,7 @@ end
         @test jacobian(kkt, y, ρ) * d ≈
               (residual(kkt, y + 1e-6d, ρ) - residual(kkt, y - 1e-6d, ρ)) / 2e-6 atol = 1e-7
 
-        options = RG.ProjectedLMOptions(;
+        options = RG.LMOptions(;
             ρ_schedule = 10.0 .^ (-2:-1:-10),
             max_inner_iters = 500,
             tol = 1e-7,

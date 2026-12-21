@@ -446,7 +446,7 @@ function demo(;
     # ── Per-instance solver ────────────────────────────────────────────────────
     function solve_game_instance(θ; z₀, w₀, ρ)
         options =
-            @timeit TO "solver options construction" ReducedGOOP.ProjectedLMOptions(;
+            @timeit TO "solver options construction" ReducedGOOP.LMOptions(;
                 ρ_schedule = [Float64(ρ)],
                 max_inner_iters,
                 tol = tol * residual_scale,

@@ -14,10 +14,9 @@ planning, where a player first satisfies safety or task constraints and only
 then optimize lower-priority behavior.
 
 `ReducedGOOP.jl` implements tractable nonlinear KKT reformulations of GOOP
-problems together with two solvers: a primal-dual interior-point method (`PDIP`,
-Algorithm 5.1 of the paper) and a projected Levenberg–Marquardt method
-(`ProjectedLM`), which solves the reduced and complete systems in Scholtes form down a ρ
-homotopy. The experiment scripts reproduce the main computational examples from
+problems. The primal-dual interior-point method (`PDIP`) solves perturbed systems.
+The constrained and projected Levenberg–Marquardt methods (`ConstrainedLM` and
+`ProjectedLM`) solve the reduced and complete Scholtes systems along a ρ homotopy. The experiment scripts reproduce the main computational examples from
 the paper, including the two-player intersection scenario and quadratic hierarchy
 benchmarks, plus a two-arm robotic pot-carrying game solved in Scholtes form.
 
@@ -136,29 +135,38 @@ with respect to the full decision vector.
 
 | Solver          | Description                                                                                                                                                                                                                                                                     |
 | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `PDIP`          | Algorithm 5.1: Newton's method on K_ρ(z) = 0 for each relaxation ρ, with the minimum-norm step −J⁺K_ρ (`:svd`, the default) or a sparse QR, KLU or LDLᵀ step, and a backtracking (or fraction-to-boundary) line search that keeps the sign box positive. Options: `PDIPOptions`. For the perturbed reduced (5.2) and complete (6.1) systems. |
-| `ProjectedLM`   | The projected Levenberg–Marquardt method: the Levenberg–Marquardt step on the coordinates that are free, a scaled gradient step on those held at their floor (a two-metric projection), an Armijo line search along the projected arc, and an η schedule from the gain ratio. Options: `ProjectedLMOptions`; linear solvers `:normal` (default), `:klu`, `:ldl`. For the Scholtes system and the complete systems. |
+| `PDIP`          | Newton's method on K_ρ(z) = 0 for each relaxation ρ, with the minimum-norm step −J⁺K_ρ (`:svd`, the default) or a sparse QR, KLU or LDLᵀ step, and a backtracking (or fraction-to-boundary) line search that keeps the sign box positive. Options: `PDIPOptions`. For the perturbed reduced (5.2) and complete (6.1) systems. |
+| `ConstrainedLM` | Algorithm 5.1 enforces nonnegativity constraints inside the LM step, using `LMOptions(; linear_solver = :constrained_lm)`. The step uses KLU and allows exact zeros. |
+| `ProjectedLM`   | The projected Levenberg–Marquardt method: the Levenberg–Marquardt step on the coordinates that are free, a scaled gradient step on those held at their floor (a two-metric projection), an Armijo line search along the projected arc, and an η schedule from the gain ratio. Options: `LMOptions`; linear solvers `:normal` (default), `:klu`, `:ldl`. For the Scholtes system and the complete systems. |
 
-With `record_convergence = true`, `PDIP` and `ProjectedLM` also return per-iteration
-histories (‖K_ρ(z)‖, ‖K₀‖, step sizes, and for `ProjectedLM` η). Both report `norm_K₀` and `norm_K_ρ` at
+`ProjectedLM` with `linear_solver = :projected_lm` uses the default `:normal` factorization.
+
+`ConstrainedLM` starts each fixed-ρ stage at μ₀ = initial_μ ‖K_ρ(z₀)‖₂, where z₀ is the stage's initial
+iterate. After each accepted step it sets μ ← min(μ, ‖K_ρ(z)‖₂) and uses η = √μ in the KLU system.
+The default multiplier is `1e-8` (`initial_μ` in `LMOptions`, `initial_mu` in the RandomGOOP study).
+
+With `record_convergence = true`, all three methods also return per-iteration
+histories (‖K_ρ(z)‖, ‖K₀‖, step sizes, and for both LM methods η). They report `norm_K₀` and `norm_K_ρ` at
 the returned point.
 
 ### `src/multistart.jl`
 
 `solve_multi(solver, kkt, θ, starts; options, accept, dedupe_tol)` solves one system from many starts with
-`PDIP` or `ProjectedLM` and merges the primal points that coincide: the different points of a GOOP's
+`PDIP` or either LM method and merges the primal points that coincide: the different points of a GOOP's
 answer when it is a set, or a local convergence study around one solution. The starts come from
 `ball_starts` (uniform in a ball around a full iterate, in the primal coordinates only or in all of them),
 `random_starts` (strictly feasible primal points in a box) or `grid_starts`.
 
-### The Scholtes system and `ProjectedLM`
+### The Scholtes system and the LM methods
 
 ```julia
 using ReducedGOOP: generate_slacked_scholtes_reduced_kkt_system, initialize_scholtes!, solve,
-    ProjectedLM, ProjectedLMOptions
+    ConstrainedLM, ProjectedLM, LMOptions
 kkt = generate_slacked_scholtes_reduced_kkt_system(goop)
 z₀ = initialize_scholtes!(zeros(kkt.variable_dimension), kkt, θ, x₀, ρ; warm = false) # g(x₀) > 0
-result = solve(ProjectedLM(), kkt, θ; z₀, options = ProjectedLMOptions(; ρ_schedule = [ρ]))
+result = solve(ConstrainedLM(), kkt, θ; z₀, options = LMOptions(; ρ_schedule = [ρ], linear_solver = :constrained_lm))
+# Projected alternative
+# result = solve(ProjectedLM(), kkt, θ; z₀, options = LMOptions(; ρ_schedule = [ρ], linear_solver = :normal))
 result.x, result.status, result.norm_K₀   # primal answer, status, ‖K₀‖
 ```
 
@@ -188,8 +196,8 @@ continuation.
 | `experiments/Intersection_plotting.jl` | Figures of the intersection scenario.                                                                                                                               |
 | `experiments/dynamics.jl`              | Dynamics constraints (unicycle, bicycle, planar double integrator, single integrators) and `unflatten_trajectory`. |
 | `experiments/MonteCarlo_Intersection.jl`| Monte Carlo study of the intersection scenario: reduced solves, complete-system checks of their solutions, figures. |
-| `experiments/MonteCarlo_RandomGOOP.jl` | The §6 random GOOP study: the reduced system (Scholtes by `ProjectedLM`, or (5.2) by `PDIP`) and the complete system (by `ProjectedLM` or `PDIP`), Tables 2–3 and Figs 2 and 4. |
-| `experiments/RandomGOOP_local_convergence.jl`| Fig 3: each system's solver (by default `ProjectedLM`) at a fixed ρ from starts around a solution (`solve_multi`, `ball_starts`). |
+| `experiments/MonteCarlo_RandomGOOP.jl` | The §6 random GOOP study compares both Scholtes systems using `:constrained_lm` by default. Set `reduced_linear_solver` and `complete_linear_solver` to `:normal` for projected LM. |
+| `experiments/RandomGOOP_local_convergence.jl`| Local convergence at fixed ρ using the RandomGOOP solver settings. Whole-iterate CLM draws perturb zero sign-constrained entries from `positive_floor`. |
 | `experiments/RandomGOOP_plotting.py`   | The figures and tables of both RandomGOOP drivers. |
 
 ## Tests
@@ -201,7 +209,7 @@ J, one-variable complete-system problems) and the helpers that build and solve t
 | Part            | What is tested                                                                                          |
 | --------------- | ------------------------------------------------------------------------------------------------------- |
 | 1. Construction | Each generator builds the system the manuscript defines: rows, unknowns, index sets, Jacobians, the quasi truncation, the sign box, and Symbolics/FastDifferentiation code generation, without a solver. |
-| 2. Mechanics    | What `PDIP` and `ProjectedLM` do at each step: the Newton step of every linear solver, the line searches, the η schedule, stages and termination, reported residuals, accepted and refused starts and options, warm starts. |
+| 2. Mechanics    | What `PDIP` and both LM methods do at each step: the Newton step of every linear solver, the line searches, the η schedule, stages and termination, reported residuals, accepted and refused starts and options, warm starts. |
 | 3. Solutions    | Each system, solved by its solver, reaches the right answer: reduced and quasi by `PDIP` (known solutions), reduced and `:perturbed` complete on a coupled game, Scholtes by `ProjectedLM`, complete by `ProjectedLM` and against the reduced system. |
 | 4. Multistart   | `solve_multi` on a non-unique answer and from `ball_starts`; strictly feasible random starts.          |
 
@@ -230,7 +238,7 @@ The high-level workflow is:
 
 1. Define a `ParametricGOOP` problem from player preferences and constraints.
 2. Generate a complete, reduced, or quasi KKT reformulation, or the reduced system in Scholtes form.
-3. Solve it with a solver in `solver.jl`: `solve(ProjectedLM(), …)` for the
+3. Use `solve(ConstrainedLM(), …)` or `solve(ProjectedLM(), …)` for the
    Scholtes system and the complete systems, `solve(PDIP(), …)` for the perturbed
    reduced and complete systems.
 4. Extract the primal strategies and analyze the resulting equilibrium.

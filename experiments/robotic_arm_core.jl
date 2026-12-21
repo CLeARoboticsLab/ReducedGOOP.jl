@@ -340,7 +340,7 @@ ProjectedLM options for one ρ row, with every bar scaled by √m (per-equation 
 function solver_options(ctx::RoboticArmContext, ρ; linear_solver = LINEAR_SOLVER, proj_eps = PROJ_EPS,
                         max_inner = MAX_INNER, tol = TOL, eta_init = ETA_OPTIONS.eta_init)
     (; eta_schedule, eta_min, eta_max, gain_low, gain_high, tightening_rate, loosening_rate) = ETA_OPTIONS
-    ReducedGOOP.ProjectedLMOptions(; ρ_schedule = [ρ], max_inner_iters = max_inner,
+    ReducedGOOP.LMOptions(; ρ_schedule = [ρ], max_inner_iters = max_inner,
         tol = tol * sqrt(ctx.m), tol_inner = ρ * sqrt(ctx.m), linear_solver, proj_eps, η = eta_init,
         η_min = eta_schedule ? eta_min : eta_init, η_max = eta_schedule ? eta_max : eta_init,
         gain_low, gain_high, η_tightening_rate = tightening_rate, η_loosening_rate = loosening_rate,

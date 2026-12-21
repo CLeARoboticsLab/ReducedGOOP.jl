@@ -7,14 +7,14 @@ this study.
 
 For every objective class, number of preference levels K and sampled instance, solve from z = 0, down
 `rho_schedule`:
- 1. the REDUCED KKT system, by `reduced_solver`: its Scholtes form by `:projected_lm` (the projected
-    Levenberg–Marquardt method, `solve(ProjectedLM(), …)`), or the ρ-perturbed (5.2) by `:pdip`
-    (Algorithm 5.1, `solve(PDIP(), …)`), and
- 2. for K in `complete_levels`, the COMPLETE KKT system in Scholtes form by ProjectedLM, from the same
-    physical start, and report ‖z_complete − z_reduced‖₂.
+ 1. the REDUCED KKT system in Scholtes form by `:constrained_lm` (default) or `:projected_lm`,
+    or the ρ-perturbed (5.2) by `:pdip` for reduced-only runs, and
+ 2. for K in `complete_levels`, the COMPLETE KKT system in Scholtes form by the same method, from
+    the same physical start, and report ‖z_complete − z_reduced‖₂.
 Each solver takes its Newton step by its system's linear solver (`reduced_linear_solver`,
 `complete_linear_solver`; stage_options). A stage at ρ starts at the previous stage's last iterate and stops
-once ‖K_ρ‖₂ < ε_ρ = ρ, at a line-search failure (α < 1e-14) or after `max_inner_iters` Newton steps. The
+once ‖K_ρ‖₂ < ε_ρ = ρ, when α falls below the minimum step (`clm_min_step` for constrained LM,
+1e-14 for projected LM) or after `max_inner_iters` Newton steps. The
 whole solve stops, accepted, as soon as ‖K₀‖₂ < `epsilon_0`, checked before every Newton step; a solve that
 never gets there is rejected, judged at its best stage.
 
@@ -230,12 +230,15 @@ default_settings() = (;
     max_inner_iters=1000,                        # t_max, Newton steps per ρ stage
     gc_before_solve=true,                        # a full garbage collection before each solve, outside its timing (solve_system)
     exclude_gc_time=true,                        # each stage's time without the garbage collection inside it, as without its compilation (solve_system)
-    # Each system's solver, :projected_lm or :pdip, and that solver's linear solver (LINEAR_SOLVERS).
-    reduced_solver=:projected_lm,                # :projected_lm solves the Scholtes reduced system, :pdip the reduced (5.2) (reduced_system)
-    reduced_linear_solver=:normal,               # ProjectedLM: :normal, :klu or :ldl; PDIP: :klu, :ldl, :svd (the exact pinv), …
-    complete_solver=:projected_lm,               # complete Scholtes uses ProjectedLM
-    complete_linear_solver=:normal,              # as reduced_linear_solver
-    eta_0=1e-4,                                  # initial damping for each ρ stage, shared by both systems
+    # Choose :constrained_lm or a projected step (:normal, :klu, :ldl) for both systems.
+    reduced_solver=nothing,                      # infer the LM method from the step, or specify :pdip
+    reduced_linear_solver=nothing,               # default :constrained_lm, :normal for explicit :projected_lm
+    complete_solver=nothing,
+    complete_linear_solver=nothing,              # as reduced_linear_solver
+    initial_mu=1e-8,                             # constrained LM starts each ρ stage at μ₀ = initial_mu ‖K_ρ(z₀)‖₂
+    clm_min_step=0.125,                          # shortest Armijo trial for constrained LM
+    clm_c=0.01,                                 # Armijo decrease for constrained LM
+    eta_0=1e-4,                                  # initial damping for ProjectedLM and PDIP
     epsilon_0=1e-10,                             # ε₀, the success tolerance on the unperturbed ‖K₀‖₂
     fig3_rho=1e-13,                              # comparing primal distances
     # Start of the legacy reduced system (5.2). Both Scholtes systems use initialize_scholtes!.
@@ -253,25 +256,41 @@ own. `num_levels` and `complete_levels` are keyed by class name.
 levels_for(setting, name) = setting isa NamedTuple ? setting[name] : setting
 
 "The linear solvers each solver takes (`reduced_linear_solver`, `complete_linear_solver`), as in src/solver.jl."
-const LINEAR_SOLVERS = (; pdip=(:svd, :sparseQR_J, :sparseQR_Jᵀ, :klu, :ldl), projected_lm=(:normal, :klu, :ldl))
+const LINEAR_SOLVERS = (;
+    constrained_lm=(:constrained_lm,),
+    projected_lm=(:normal, :klu, :ldl, :projected_lm),
+    pdip=(:svd, :sparseQR_J, :sparseQR_Jᵀ, :klu, :ldl),
+)
 
-"""
-The reduced system that `reduced_solver` solves, by its formulation name: :scholtes by :projected_lm and
-:interior_point, the (5.2), by :pdip. PDIP does not solve the Scholtes system.
-"""
-reduced_system(settings) = settings.reduced_solver === :projected_lm ? :scholtes : :interior_point
+"Both LM methods solve the reduced Scholtes system. PDIP solves the ρ-perturbed system (5.2)."
+reduced_system(settings) = settings.reduced_solver === :pdip ? :interior_point : :scholtes
 
 "The solver and linear solver of `system` (:reduced or :complete), from its two settings."
-solver_settings(settings, system) =
-    (; solver=settings[Symbol(system, :_solver)], linear_solver=settings[Symbol(system, :_linear_solver)])
+function solver_settings(settings, system)
+    solver = settings[Symbol(system, :_solver)]
+    linear_solver = settings[Symbol(system, :_linear_solver)]
+    if isnothing(solver)
+        solver = linear_solver in LINEAR_SOLVERS.projected_lm ? :projected_lm : :constrained_lm
+    end
+    haskey(LINEAR_SOLVERS, solver) || error("$(system)_solver must be one of $(keys(LINEAR_SOLVERS))")
+    if isnothing(linear_solver)
+        linear_solver = solver === :pdip ? :klu : first(LINEAR_SOLVERS[solver])
+    end
+    linear_solver in LINEAR_SOLVERS[solver] ||
+        error("$(system)_linear_solver must be one of $(LINEAR_SOLVERS[solver]) for $(system)_solver = :$solver")
+    (; solver, linear_solver)
+end
 
 "A system in the console output, from its formulation name (:scholtes, :interior_point or :scholtes_complete)."
 system_label(name) =
     name === :scholtes ? "reduced Scholtes" : name === :interior_point ? "reduced (5.2)" : "complete Scholtes"
 
 "A solver in the console output, with its linear solver."
-solver_label(solver, linear_solver) =
-    solver === :pdip ? "Algorithm 5.1 (PDIP, $linear_solver)" : "ProjectedLM ($linear_solver)"
+function solver_label(solver, linear_solver)
+    solver === :constrained_lm && return "ConstrainedLM (KLU)"
+    solver === :projected_lm && return "ProjectedLM ($linear_solver)"
+    "PDIP ($linear_solver)"
+end
 
 """
 Default settings merged with `overrides`, then checked: an unknown name, class, constraint type, top
@@ -283,6 +302,12 @@ function validated_settings(overrides)
     unknown = setdiff(keys(overrides), keys(defaults))
     isempty(unknown) || error("Unknown setting(s) in overrides: $(join(unknown, ", "))")
     settings = merge(defaults, overrides)
+    reduced = solver_settings(settings, :reduced)
+    complete = solver_settings(settings, :complete)
+    settings = merge(settings, (;
+        reduced_solver=reduced.solver, reduced_linear_solver=reduced.linear_solver,
+        complete_solver=complete.solver, complete_linear_solver=complete.linear_solver,
+    ))
     all(in((:quadratic, :nonquadratic)), settings.objective_classes) ||
         error("objective_classes must be :quadratic and/or :nonquadratic")
     settings.nonquadratic_constraint_type in (:linear, :nonlinear) ||
@@ -299,20 +324,17 @@ function validated_settings(overrides)
         error("invalid num_instances or num_levels")
     0 <= settings.coupling <= 1 || error("coupling must lie in [0, 1]")
     settings.target_floor >= 0 || error("target_floor must be nonnegative")
-    for system in (:reduced, :complete)
-        (; solver, linear_solver) = solver_settings(settings, system)
-        haskey(LINEAR_SOLVERS, solver) || error("$(system)_solver must be :projected_lm or :pdip")
-        linear_solver in LINEAR_SOLVERS[solver] ||
-            error("$(system)_linear_solver must be one of $(LINEAR_SOLVERS[solver]) for $(system)_solver = :$solver")
-    end
     paired = any(c -> !isempty(intersect(levels_for(settings.num_levels, c),
         levels_for(settings.complete_levels, c))), settings.objective_classes)
     if paired
-        settings.reduced_solver === settings.complete_solver === :projected_lm ||
-            error("A paired comparison uses ProjectedLM on both Scholtes systems")
+        settings.reduced_solver === settings.complete_solver && settings.reduced_solver !== :pdip ||
+            error("A paired comparison requires the same LM method on both Scholtes systems")
         settings.reduced_linear_solver === settings.complete_linear_solver ||
             error("A paired comparison uses the same linear solver on both Scholtes systems")
     end
+    isfinite(settings.initial_mu) && settings.initial_mu > 0 || error("initial_mu must be finite and positive")
+    0 < settings.clm_min_step < 1 || error("clm_min_step must lie in (0, 1)")
+    0 < settings.clm_c < 1 || error("clm_c must lie in (0, 1)")
     settings.eta_0 > 0 || error("eta_0 must be positive")
     settings.epsilon_0 > 0 || error("epsilon_0 must be positive")
     any(r -> isapprox(r, settings.fig3_rho; rtol=1e-9), settings.rho_schedule) ||
@@ -817,16 +839,22 @@ function print_kkt_stage(;
     flush(io)
 end
 
-"The ReducedGOOP solver of `formulation`: `PDIP()` (Algorithm 5.1) or `ProjectedLM()`."
-solver_method(formulation) = formulation.solver === :pdip ? ReducedGOOP.PDIP() : ReducedGOOP.ProjectedLM()
+"Return the ReducedGOOP solver selected for this formulation."
+function solver_method(formulation)
+    formulation.solver === :constrained_lm && return ReducedGOOP.ConstrainedLM()
+    formulation.solver === :projected_lm && return ReducedGOOP.ProjectedLM()
+    ReducedGOOP.PDIP()
+end
 
 """
-Options of one ρ stage of `formulation`'s solver, PDIPOptions or ProjectedLMOptions, in plain ‖·‖₂: the
+Options of one ρ stage of `formulation`'s solver, PDIPOptions or LMOptions, in plain ‖·‖₂: the
 stage stops at ‖K_ρ‖₂ < ε_ρ = ρ, and the solver's ‖K₀‖₂ < epsilon_0 test, before every Newton step, stops the
 whole solve. The timed call records no per-step history (record_convergence off): the CSV files need only
 the stage's last iterate (stage_history), and the timing should hold the solve alone.
 
-The Levenberg–Marquardt η of the step −Jᵀ(JJᵀ + η²I)⁻¹K_ρ:
+The damping rule depends on the solver.
+  ConstrainedLM starts each stage at μ₀ = initial_mu ‖K_ρ(z₀)‖₂ and sets μ ← min(μ, ‖K_ρ‖₂)
+                after each accepted step. The line search uses clm_min_step and clm_c.
   PDIP          constant, eta_0 (its :klu and :ldl; its other linear solvers have no η);
   ProjectedLM   with :klu constant, eta_0 (η = η_min = η_max); with :normal and :ldl starts each
                 stage at eta_0 and adapts η after each step.
@@ -836,9 +864,12 @@ function stage_options(formulation, settings, ρ)
     (; solver, linear_solver) = formulation
     (; max_inner_iters, eta_0) = settings
     stage = (; ρ_schedule=[Float64(ρ)], max_inner_iters, tol=settings.epsilon_0, tol_inner=ρ, linear_solver)
+    if solver === :constrained_lm
+        return ReducedGOOP.LMOptions(; stage..., initial_μ=settings.initial_mu, c=settings.clm_c, min_step=settings.clm_min_step)
+    end
     solver === :pdip && return ReducedGOOP.PDIPOptions(; stage..., η=eta_0)
-    linear_solver === :klu && return ReducedGOOP.ProjectedLMOptions(; stage..., η=eta_0, η_min=eta_0, η_max=eta_0)
-    ReducedGOOP.ProjectedLMOptions(; stage..., η=eta_0)
+    linear_solver === :klu && return ReducedGOOP.LMOptions(; stage..., η=eta_0, η_min=eta_0, η_max=eta_0)
+    ReducedGOOP.LMOptions(; stage..., η=eta_0)
 end
 
 """
@@ -888,7 +919,7 @@ function solve_system(formulation, problem, θ, initial_guess, settings; context
     for ρ in settings.rho_schedule
         stage_initial = copy(y)
         options = stage_options(formulation, settings, ρ)
-        # Measure per-ρ solve time: solve(Projectedlm(),...) 
+        # Measure the solve time at this ρ.
         timed = @timed ReducedGOOP.solve(solver_method(formulation), kkt, θ; z₀=y, options, solve_keywords...)
         output = timed.value
         y .= output.z
@@ -912,9 +943,12 @@ function solve_system(formulation, problem, θ, initial_guess, settings; context
         )
         # Track the stage with the lowest ‖K₀‖₂ (a non-finite residual counts as Inf).
         k₀ = isfinite(norm(r0)) ? norm(r0) : Inf
-        if isnothing(best) || k₀ < best.k₀
+        # Report a failed constrained step at the offending stage without retrying at another ρ.
+        failed_step = output.termination_reason in (:factorization_failed, :step_failed)
+        if failed_step || isnothing(best) || k₀ < best.k₀
             best = (; y=copy(y), ρ, k₀, index=length(stages))
         end
+        failed_step && break
     end
     # Judge the best stage, not the last. The full residual retains stationarity, equality,
     # complementarity and slack equations.
@@ -952,7 +986,7 @@ end
 The solver's setup, made once per solve and passed to each of its stage calls as keywords: for ProjectedLM its
 NewtonStepWorkspace (J_F and, for :normal, the normal equations of J_F J_Fᵀ), which depends only on J's pattern
 (23 ms and 115 MB for the reduced system at quadratic K = 4; made in each of the 13 stage calls instead, it was
-most of a solve's time, and its garbage made the pauses of run 20261112_085029). PDIP takes none.
+most of a solve's time, and its garbage made the pauses of run 20261112_085029). ConstrainedLM and PDIP take none.
 """
 solve_setup(formulation) =
     formulation.solver === :projected_lm ? (; workspace=ReducedGOOP.NewtonStepWorkspace(formulation.kkt, formulation.linear_solver)) : (;)
