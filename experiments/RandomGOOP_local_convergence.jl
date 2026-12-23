@@ -43,7 +43,7 @@ const MCI = MRG.MCI
 
 """
 Replace defaults with `run(overrides = (; num_starts = 5))`. The local study inherits the solvers
-from MonteCarlo_RandomGOOP.jl and allows smaller CLM line-search steps at the tighter tolerance.
+and line-search settings from MonteCarlo_RandomGOOP.jl.
 """
 default_settings() = (;
     modes=[:primal_only, :whole_iterate],  # the start modes, each a figure
@@ -55,7 +55,7 @@ default_settings() = (;
     seed=1,                                # the starts' random stream (start_rng)
     tol_inner=1e-11,                       # a run stops at ‖K_ρ‖₂ < tol_inner
     max_inner_iters=1000,                  # t_max
-    study_overrides=(; clm_min_step=1e-10),
+    study_overrides=(;),
     output_dir=joinpath(dirname(@__DIR__), "output", "random_goop_local_convergence"),
 )
 
@@ -64,7 +64,6 @@ function validated_settings(overrides)
     unknown = setdiff(keys(overrides), keys(defaults))
     isempty(unknown) || error("Unknown setting(s) in overrides: $(join(unknown, ", "))")
     settings = merge(defaults, overrides)
-    settings = merge(settings, (; study_overrides=merge(defaults.study_overrides, settings.study_overrides)))
     all(in((:primal_only, :whole_iterate)), settings.modes) || error("modes must be :primal_only and/or :whole_iterate")
     study = MRG.validated_settings(settings.study_overrides)
     settings.rhos == study.rho_schedule[1:length(settings.rhos)] ||
