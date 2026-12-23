@@ -898,12 +898,16 @@ end
         # d₁ ≥ −1/4 forces d₂ = −(2 + d₁)/2 = −7/8. Clipping the free step would leave d₂ = −2/3.
         J, z, idx = sparse([1.0 1.0]), [0.25, 0.0], [1]
         d = zeros(2)
-        warm = RG._newton_step!(d, J, [2.0], :constrained_lm, 1.0; z, nonnegative_dims = idx)
+        workspace = RG.NewtonStepWorkspace(J, :normal)
+        warm = RG._newton_step!(d, J, [2.0], :constrained_lm, 1.0; z, nonnegative_dims = idx, workspace)
         @test d ≈ [-0.25, -0.875]
+        @test warm.active[1]
         @test z[1] + d[1] == 0.0
 
         z .+= d
-        RG._newton_step!(d, J, [-2.0], :constrained_lm, sqrt(2.0); z, nonnegative_dims = idx, warm)
+        step = RG._newton_step!(d, J, [-2.0], :constrained_lm, sqrt(2.0); z, nonnegative_dims = idx, warm, workspace)
+        @test !step.active[1]
+        @test J == sparse([1.0 1.0])
         cold = zeros(2)
         RG._newton_step!(cold, J, [-2.0], :constrained_lm, sqrt(2.0); z, nonnegative_dims = idx)
         @test d ≈ cold
@@ -927,10 +931,13 @@ end
         @test d[1] == -5e-11
         @test d[2] ≈ -2.5 / 2.001
 
-        # The two identical rows make JJᵀ singular, and 1 + μ rounds to 1.
+        # Duplicate rows make JJᵀ singular. If 1 + μ rounds to 1, CLM must fail without retrying.
         J, r = sparse([1.0; 1.0;;]), [1e-9, 1e-9]
-        μ = sum(abs2, r)
         d = zeros(1)
+        @test_throws SingularException RG._newton_step!(d, J, r, :constrained_lm, 1e-9;
+            z = [0.5], nonnegative_dims = [1])
+        μ = RG.LMOptions().min_μ
+        @test μ == 1e-11
         RG._newton_step!(d, J, r, :constrained_lm, sqrt(μ); z = [0.5], nonnegative_dims = [1])
         @test only(d) ≈ -sum(r) / (2 + μ)
         @test_throws ArgumentError RG._newton_step!(d, J, r, :constrained_lm, sqrt(μ))
@@ -941,26 +948,27 @@ end
         # From zero, the full step leaves x = σ = 0 and gives γ = u = 1/(1 + μ).
         for k in (scholtes_kkt(prob_B), RG.generate_slacked_scholtes_complete_kkt_system(prob_B.goop))
             z₀ = zeros(k.variable_dimension)
-            for initial_μ in (1e-8, 0.25)
+            for initial_μ in (1e-14, 1e-8, 0.25)
                 options = RG.LMOptions(; ρ_schedule = [1.0], max_inner_iters = 1,
-                    linear_solver = :constrained_lm, initial_μ, record_convergence = true)
+                    initial_μ, record_convergence = true)
                 r = RG.solve(RG.ConstrainedLM(), k, θ0; z₀, options)
-                μ = initial_μ * sqrt(2.0)
+                μ = max(options.min_μ, initial_μ * sqrt(2.0))
                 @test r.step_size_history == [1.0]
                 @test only(r.η_history)^2 ≈ μ
                 @test r.z ≈ [0.0, 0.0, 1 / (1 + μ), 1 / (1 + μ)] rtol = 1e-12
-                @test r.η^2 ≈ min(μ, r.norm_K_ρ)
+                @test r.η^2 ≈ max(options.min_μ, min(μ, r.norm_K_ρ))
                 @test r.svd_fallbacks == 0
             end
             options = RG.LMOptions(; ρ_schedule = [1.0, 0.1], max_inner_iters = 1,
-                linear_solver = :constrained_lm, tol = 0.0, tol_inner = 0.0, record_convergence = true)
+                tol = 0.0, tol_inner = 0.0, record_convergence = true)
             r = RG.solve(RG.ConstrainedLM(), k, θ0; z₀, options)
             # Each stage records both residuals, but only the initial residual sets μ₀.
             @test r.ρ_history == [1.0, 1.0, 0.1, 0.1]
             @test r.η_history .^ 2 ≈ 1e-8 .* r.norm_K_ρ_history[1:2:end]
 
-            invalid = RG.LMOptions(; linear_solver = :constrained_lm, initial_μ = 0.0)
-            @test_throws ArgumentError RG.solve(RG.ConstrainedLM(), k, θ0; z₀, options = invalid)
+            for invalid in (RG.LMOptions(; initial_μ = 0.0), RG.LMOptions(; min_μ = 0.0), RG.LMOptions(; linear_solver = :klu))
+                @test_throws ArgumentError RG.solve(RG.ConstrainedLM(), k, θ0; z₀, options = invalid)
+            end
             starts = RG.ball_starts(k, z₀, 3; allow_zero = true, rng = Xoshiro(1))
             @test all(s -> all(iszero, s[k.nonnegative_dims]), starts)
             @test_throws ArgumentError RG.ball_starts(k, z₀, 3)
@@ -970,10 +978,10 @@ end
         end
     end
 
-    @testset "ConstrainedLM keeps the smaller of μ and the new residual norm" begin
+    @testset "ConstrainedLM decreases μ with the residual down to min_μ" begin
         k = RG.generate_slacked_reduced_kkt_system(free_problem(x -> x^2))
         options = RG.LMOptions(; ρ_schedule = [1.0], max_inner_iters = 2,
-            linear_solver = :constrained_lm, tol = 0.0, tol_inner = 0.0, record_convergence = true)
+            tol = 0.0, tol_inner = 0.0, record_convergence = true)
         # With K_ρ = 2x, the first step leaves a residual below μ₀ from x = 1 and above μ₀ from x = 3.
         for x in (1.0, 3.0)
             r = RG.solve(RG.ConstrainedLM(), k, Float64[]; z₀ = [x], options)
@@ -981,7 +989,7 @@ end
             μ₁ = min(μ₀, r.norm_K_ρ_history[2])
             @test (μ₁ < μ₀) == (x == 1.0)
             @test r.η_history .^ 2 ≈ [μ₀, μ₁]
-            @test r.η^2 ≈ min(μ₁, r.norm_K_ρ)
+            @test r.η^2 ≈ max(options.min_μ, min(μ₁, r.norm_K_ρ))
         end
     end
 
@@ -1076,8 +1084,8 @@ end
     @testset "LM detects convergence on the last permitted step at fixed ρ" begin
         # For min x² from x = 1, one step reduces ‖K_ρ‖ from 2 to below 1e-6.
         quadratic = RG.generate_slacked_reduced_kkt_system(free_problem(x -> x^2))
-        for (solver, linear_solver) in ((RG.ConstrainedLM(), :constrained_lm), (RG.ProjectedLM(), :projected_lm))
-            options = RG.LMOptions(; ρ_schedule = [1.0], max_inner_iters = 1, linear_solver,
+        for solver in (RG.ConstrainedLM(), RG.ProjectedLM())
+            options = RG.LMOptions(; ρ_schedule = [1.0], max_inner_iters = 1,
                 tol = 0.0, tol_inner = 1e-6, record_convergence = true)
             r = RG.solve(solver, quadratic, Float64[]; z₀ = [1.0], options)
             @test r.termination_reason === :inner_tolerance_reached

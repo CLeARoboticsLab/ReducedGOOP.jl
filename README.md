@@ -136,14 +136,16 @@ with respect to the full decision vector.
 | Solver          | Description                                                                                                                                                                                                                                                                     |
 | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `PDIP`          | Newton's method on K_ρ(z) = 0 for each relaxation ρ, with the minimum-norm step −J⁺K_ρ (`:svd`, the default) or a sparse QR, KLU or LDLᵀ step, and a backtracking (or fraction-to-boundary) line search that keeps the sign box positive. Options: `PDIPOptions`. For the perturbed reduced (5.2) and complete (6.1) systems. |
-| `ConstrainedLM` | Algorithm 5.1 enforces nonnegativity constraints inside the LM step, using `LMOptions(; linear_solver = :constrained_lm)`. The step uses KLU and allows exact zeros. |
+| `ConstrainedLM` | Algorithm 5.1 enforces nonnegativity inside the LM step and allows exact zeros. It uses Cholesky (`:normal`) on the free coordinates. |
 | `ProjectedLM`   | The projected Levenberg–Marquardt method: the Levenberg–Marquardt step on the coordinates that are free, a scaled gradient step on those held at their floor (a two-metric projection), an Armijo line search along the projected arc, and an η schedule from the gain ratio. Options: `LMOptions`; linear solvers `:normal` (default), `:klu`, `:ldl`. For the Scholtes system and the complete systems. |
 
 `ProjectedLM` with `linear_solver = :projected_lm` uses the default `:normal` factorization.
 
-`ConstrainedLM` starts each fixed-ρ stage at μ₀ = initial_μ ‖K_ρ(z₀)‖₂, where z₀ is the stage's initial
-iterate. After each accepted step it sets μ ← min(μ, ‖K_ρ(z)‖₂) and uses η = √μ in the KLU system.
-The default multiplier is `1e-8` (`initial_μ` in `LMOptions`, `initial_mu` in the RandomGOOP study).
+`ConstrainedLM` starts each ρ stage at μ₀ = max(min_μ, initial_μ ‖K_ρ(z₀)‖₂).
+After each accepted step it sets μ ← max(min_μ, min(μ, ‖K_ρ(z)‖₂)).
+The defaults are `initial_μ = 1e-8`, `min_μ = 1e-11`, `min_step = 1/1024` and `c = 0.01`.
+All Cholesky factorizations within one LM step use the same μ. A failed factorization or
+inaccurate linear solve stops the solve without retrying at a larger μ.
 
 With `record_convergence = true`, all three methods also return per-iteration
 histories (‖K_ρ(z)‖, ‖K₀‖, step sizes, and for both LM methods η). They report `norm_K₀` and `norm_K_ρ` at
@@ -164,7 +166,7 @@ using ReducedGOOP: generate_slacked_scholtes_reduced_kkt_system, initialize_scho
     ConstrainedLM, ProjectedLM, LMOptions
 kkt = generate_slacked_scholtes_reduced_kkt_system(goop)
 z₀ = initialize_scholtes!(zeros(kkt.variable_dimension), kkt, θ, x₀, ρ; warm = false) # g(x₀) > 0
-result = solve(ConstrainedLM(), kkt, θ; z₀, options = LMOptions(; ρ_schedule = [ρ], linear_solver = :constrained_lm))
+result = solve(ConstrainedLM(), kkt, θ; z₀, options = LMOptions(; ρ_schedule = [ρ]))
 # Projected alternative
 # result = solve(ProjectedLM(), kkt, θ; z₀, options = LMOptions(; ρ_schedule = [ρ], linear_solver = :normal))
 result.x, result.status, result.norm_K₀   # primal answer, status, ‖K₀‖
@@ -196,7 +198,7 @@ continuation.
 | `experiments/Intersection_plotting.jl` | Figures of the intersection scenario.                                                                                                                               |
 | `experiments/dynamics.jl`              | Dynamics constraints (unicycle, bicycle, planar double integrator, single integrators) and `unflatten_trajectory`. |
 | `experiments/MonteCarlo_Intersection.jl`| Monte Carlo study of the intersection scenario: reduced solves, complete-system checks of their solutions, figures. |
-| `experiments/MonteCarlo_RandomGOOP.jl` | The §6 random GOOP study compares both Scholtes systems using `:constrained_lm` by default. Set `reduced_linear_solver` and `complete_linear_solver` to `:normal` for projected LM. |
+| `experiments/MonteCarlo_RandomGOOP.jl` | The §6 random GOOP study defaults to constrained LM with Cholesky for both Scholtes systems. Set `reduced_solver` and `complete_solver` to `:projected_lm` for projected LM. |
 | `experiments/RandomGOOP_local_convergence.jl`| Local convergence at fixed ρ using the RandomGOOP solver settings. Whole-iterate CLM draws perturb zero sign-constrained entries from `positive_floor`. |
 | `experiments/RandomGOOP_plotting.py`   | The figures and tables of both RandomGOOP drivers. |
 

@@ -59,8 +59,7 @@ end
 
 "The options `solve_multi` uses when none are given: the solver's defaults."
 _default_options(::PDIP) = PDIPOptions()
-_default_options(::ProjectedLM) = LMOptions()
-_default_options(::ConstrainedLM) = LMOptions(; linear_solver = :constrained_lm)
+_default_options(::Union{ProjectedLM,ConstrainedLM}) = LMOptions()
 
 """
 The `z₀` of one start of `solve_multi`: a full iterate as given, a primal point as given (the solver fills the

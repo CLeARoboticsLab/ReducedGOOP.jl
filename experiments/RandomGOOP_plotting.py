@@ -16,15 +16,16 @@ scholtes_scholtes_complete for the paired Scholtes run. The copies under the man
                                        copy of Fig 2 under the manuscript's file name (MANUSCRIPT_FIGURES)
   timing_table.tex, timing_table.md    build, compile and solve time of each system, per class and K
 
-With --local-convergence, <run_dir> is instead a RandomGOOP_local_convergence run (its traces.csv), and the
+With --local-convergence, <run_dir> is a RandomGOOP_local_convergence run (traces.csv, starts.csv and run_info.txt). The
 script writes into <run_dir>/figures/:
   local_convergence_<mode>.{png,pdf}   manuscript Fig 4: ‖K_ρ‖₂ of the runs from the starts around y*_ρ, at
                                        ρ = 1.0 and 0.1, one row per class, against the Newton step from the
                                        start (every run averaged at every step, a converged run held at its last residual), with the quadratic
-                                       reference from the first step whose mean is below 1e-3; one figure per
+                                       reference starting just before the mean log residual falls below −5; one figure per
                                        sampling mode. The primal_only figure adds a note (one_step_note) when
                                        every complete run of the quadratic class stopped after one step
-  local_convergence_comparison.pdf                        the copy of --mode's figure under the manuscript's file name
+  local_convergence_comparison.pdf     copy of --mode's figure under the manuscript's file name
+  individual_<mode>.{png,pdf}          one trajectory per converged run, with a dot at each visible final residual
 
 Table 2 cells: sizes from the manuscript's formulas (Props. thm:quadratic-growth-reduced-kkt and
 thm:exponential-growth-complete-kkt), which count the (5.2); for the Scholtes pair, the equations and
@@ -335,9 +336,18 @@ LOCAL_PANELS = (("reduced", 1.0), ("reduced", 0.1), ("complete", 1.0), ("complet
 # The quadratic reference starts at the last step before the mean ‖K_ρ‖₂ first falls below this, in every panel:
 # past the level phase and before the residual is small.
 REFERENCE_ABOVE = 1e-5
-# Per-panel options, keyed by LOCAL_PANELS' (system, ρ), in every row and mode (your calls, 2026-11-11):
-# x_max, the last step shown (the longer runs' tails are cut off).
-LOCAL_PANEL_OPTIONS = {("reduced", 0.1): {"x_max": 12}}
+
+
+def local_step_axis(ax, class_name, K, system, rho, longest):
+    """Use the same step range for the summary and individual plots. Keep full histories for statistics."""
+    if K == 6:
+        last = 4 if class_name == "quadratic" and (system == "reduced" or rho == 1.0) else 6
+        ax.set_xticks(range(last + 1))
+    else:
+        last = 12 if (system, rho) == ("reduced", 0.1) else max(1, longest)
+        ax.xaxis.set_major_locator(MaxNLocator(nbins=5, integer=True, steps=[1, 2, 5, 10]))
+    ax.set_xlim(0, last)
+    return last
 
 
 def local_curves(rows, mode, class_name, system, rho):
@@ -352,7 +362,7 @@ def local_curves(rows, mode, class_name, system, rho):
     return [np.log10(np.maximum([v for _, v in sorted(points)], 1e-300)) for points in by_start.values()]
 
 
-def plot_local_panel(ax, curves, color, label, x_max=None):
+def plot_local_panel(ax, curves, color, label):
     # Mean ± std at each step from the start over ALL the runs: a run stops once it converges and is held at its
     # last residual from then on, so the runs that finish early do not leave the average (which would otherwise
     # rise or stall at the steps where they drop out).
@@ -372,10 +382,6 @@ def plot_local_panel(ax, curves, color, label, x_max=None):
     if start < len(x) - 1 and mean[start] < 0:
         reference = mean[start] * 2.0 ** np.arange(len(x) - start)
         ax.add_artist(Line2D(x[start:], reference, color="#555555", linestyle="--", linewidth=0.8, label=QUADRATIC_REFERENCE))
-    last = x[-1] if x_max is None else x_max
-    ax.set_xlim(0, last)
-    # Keep integer steps readable at the manuscript's four-panel width.
-    ax.xaxis.set_major_locator(MaxNLocator(nbins=5, integer=True, steps=[1, 2, 5, 10]))
     ax.grid(True, color="#b0b0b0", linewidth=0.4, alpha=0.6)
 
 
@@ -458,16 +464,80 @@ def note_below(fig, axes, xlabel, note):
     fig.text(left, bottom - 0.03, text, ha="left", va="top", fontsize=NOTE_FONT_SIZE, linespacing=1.35)
 
 
+def write_individual_trajectories(run_dir, mode, classes, levels, panels, totals):
+    """Plot each converged run at its measured steps, without extending the last residual."""
+    info = (run_dir / "run_info.txt").read_text()
+    radius = float(re.search(r"\bradius = ([0-9.eE+-]+)", info)[1])
+    tolerance = float(re.search(r"\btol_inner = ([0-9.eE+-]+)", info)[1])
+    name = "Primal" if mode == "primal_only" else "Whole-iterate"
+    title = f"{name} perturbations at radius {radius:g}"
+    if len(set(levels.values())) == 1:
+        title += f"   ·   K = {levels[classes[0]]}"
+    grey = "#53657B"
+    style = {
+        "font.family": "DejaVu Sans", "font.size": 9, "axes.labelsize": 9,
+        "axes.spines.top": False, "axes.spines.right": False, "axes.spines.left": False, "axes.spines.bottom": False,
+        "text.color": "#15263B", "axes.labelcolor": "#41556B", "axes.titlecolor": "#15263B",
+        "xtick.color": grey, "ytick.color": grey, "xtick.labelsize": 8, "ytick.labelsize": 8,
+        "xtick.major.size": 0, "ytick.major.size": 0, "axes.axisbelow": True,
+    }
+    with plt.rc_context(style):
+        fig, axes = plt.subplots(len(classes), len(LOCAL_PANELS), figsize=(11.6, 5.65), dpi=155, sharey=True, squeeze=False)
+        fig.subplots_adjust(left=0.084, right=0.975, top=0.732, bottom=0.127, wspace=0.23, hspace=0.47)
+        fig.text(0.04, 0.922, title, fontsize=15, weight="bold")
+        detail = "Each line shows a converged run. Dots mark final residuals. Counts and medians use full runs."
+        fig.text(0.04, 0.863, f"{detail} Dashed line at ${upper_bound_text(tolerance)}$.", fontsize=9.6, color=grey)
+        for row, class_name in enumerate(classes):
+            for col, (system, rho) in enumerate(LOCAL_PANELS):
+                ax = axes[row][col]
+                color = "#006F79" if system == "reduced" else "#A34118"
+                ax.grid(axis="y", color="#DDE5EA", linewidth=0.6)
+                ax.axhline(math.log10(tolerance), ls=(0, (3, 3)), color=grey, lw=0.8)
+                if row == 0:
+                    ax.set_title(rf"{system.capitalize()} KKT,  $\rho={rho:g}$", pad=11, fontsize=10, weight="bold")
+                if col == 0:
+                    ax.set_ylabel(class_name.capitalize() + "\n" + r"$\log_{10}\Vert \mathcal{K}_{\rho,\mathrm{S}}\Vert_2$", labelpad=7)
+                ax.set_yticks([-15, -10, -5, 0])
+                ax.set_ylim(-16.2, 4)
+                curves = panels[class_name, system, rho]
+                steps = [len(c) - 1 for c in curves]
+                last = local_step_axis(ax, class_name, levels[class_name], system, rho, max(steps, default=0))
+                for curve in curves:
+                    ax.plot(range(len(curve)), curve, lw=1.1, color=color, alpha=0.26)
+                    if len(curve) - 1 <= last:
+                        ax.plot(len(curve) - 1, curve[-1], marker="o", ms=3.2, color=color, alpha=0.82, clip_on=False)
+                caption = f"{len(curves)}/{totals[mode, class_name, system, rho]} converged"
+                if steps:
+                    caption += f"    Median {np.median(steps):g} steps"
+                ax.text(0.99, 1.005, caption, ha="right", va="bottom", fontsize=8, color=color, transform=ax.transAxes)
+        fig.text(0.5, 0.034, "Accepted LM steps", ha="center", fontsize=9, color=grey)
+        paths = [run_dir / "figures" / f"individual_{mode}.{ext}" for ext in ("png", "pdf")]
+        for path in paths:
+            fig.savefig(path, facecolor="white")
+        plt.close(fig)
+    return paths
+
+
 def write_local_convergence(run_dir, manuscript_mode):
-    """One figure per sampling mode in the run's traces.csv; `manuscript_mode`'s is also copied as LOCAL_CONVERGENCE_FIGURE."""
+    """Write summary and individual plots for each mode and copy the chosen summary for the manuscript."""
     run_dir = pathlib.Path(run_dir)
     rows = read_rows(run_dir / "traces.csv")
     out_dir = run_dir / "figures"
     out_dir.mkdir(exist_ok=True)
-    levels = {r["class"]: int(r["K"]) for r in rows}
+    starts = read_rows(run_dir / "starts.csv")
+    has_info = (run_dir / "run_info.txt").is_file()
+    totals = defaultdict(int)
+    for r in starts:
+        totals[r["mode"], r["class"], r["system"], number(r["rho"])] += 1
+    # Older exports with only traces.csv can still produce the summary plots.
+    levels = {r["class"]: int(r["K"]) for r in (starts or rows)}
     classes = [c for c in CLASS_ORDER if c in levels]
     written = []
-    for mode in sorted({r["mode"] for r in rows}):
+    for mode in sorted({r["mode"] for r in (starts or rows)}):
+        panels = {
+            (c, system, rho): local_curves(rows, mode, c, system, rho)
+            for c in classes for system, rho in LOCAL_PANELS
+        }
         with plt.rc_context(PRINT_STYLE):
             fig, axes = plt.subplots(
                 len(classes), len(LOCAL_PANELS), figsize=(PRINT_WIDTH, 0.6 + 1.15 * len(classes)), sharey=True, squeeze=False, layout="constrained"
@@ -478,12 +548,13 @@ def write_local_convergence(run_dir, manuscript_mode):
                     is_reduced = system == "reduced"
                     if row == 0:
                         ax.set_title(f"{'Reduced' if is_reduced else 'Complete'}, $\\rho = {rho:g}$")
-                    curves = local_curves(rows, mode, class_name, system, rho)
+                    curves = panels[class_name, system, rho]
                     if not curves:
                         ax.text(0.5, 0.5, f"no {system} runs at $\\rho = {rho:g}$", ha="center", va="center", transform=ax.transAxes)
                         continue
                     color, label = (REDUCED_COLOR, "Reduced KKT") if is_reduced else (COMPLETE_COLOR, "Complete KKT")
-                    plot_local_panel(ax, curves, color, label, **LOCAL_PANEL_OPTIONS.get((system, rho), {}))
+                    plot_local_panel(ax, curves, color, label)
+                    local_step_axis(ax, class_name, levels[class_name], system, rho, max(map(len, curves)) - 1)
                 K = levels[class_name]
                 axes[row][0].set_ylabel(f"{'Quadratic' if class_name == 'quadratic' else 'Nonquadratic'}, $K = {K}$\n" + r"$\log_{10}$ residual")
             axes[0][0].yaxis.set_major_locator(MaxNLocator(nbins=4, integer=True))
@@ -493,8 +564,9 @@ def write_local_convergence(run_dir, manuscript_mode):
                 for handle, label in zip(*ax.get_legend_handles_labels()):
                     handles.setdefault(label, handle)
             order = [label for label in ("Reduced KKT", "Complete KKT", QUADRATIC_REFERENCE) if label in handles]
-            fig.legend([handles[label] for label in order], order, loc="outside upper center", ncol=len(order), frameon=False)
-            note = one_step_note(rows, run_dir) if mode == "primal_only" and "quadratic" in classes else None
+            if order:
+                fig.legend([handles[label] for label in order], order, loc="outside upper center", ncol=len(order), frameon=False)
+            note = one_step_note(rows, run_dir) if has_info and mode == "primal_only" and "quadratic" in classes else None
             if note:
                 add_note(fig, axes, classes, xlabel, note)
             paths = [out_dir / f"local_convergence_{mode}.{ext}" for ext in ("png", "pdf")]
@@ -502,6 +574,8 @@ def write_local_convergence(run_dir, manuscript_mode):
                 fig.savefig(path, bbox_inches="tight")
             plt.close(fig)
         written += paths
+        if starts and has_info:
+            written += write_individual_trajectories(run_dir, mode, classes, levels, panels, totals)
         if mode == manuscript_mode:
             written.append(shutil.copyfile(out_dir / f"local_convergence_{mode}.pdf", out_dir / LOCAL_CONVERGENCE_FIGURE))
     return written

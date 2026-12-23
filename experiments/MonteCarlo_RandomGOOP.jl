@@ -230,13 +230,15 @@ default_settings() = (;
     max_inner_iters=1000,                        # t_max, Newton steps per ρ stage
     gc_before_solve=true,                        # a full garbage collection before each solve, outside its timing (solve_system)
     exclude_gc_time=true,                        # each stage's time without the garbage collection inside it, as without its compilation (solve_system)
-    # Choose :constrained_lm or a projected step (:normal, :klu, :ldl) for both systems.
+    # Both systems default to constrained LM with Cholesky. An explicit :normal
+    # without a solver still selects projected LM for existing experiment commands.
     reduced_solver=nothing,                      # infer the LM method from the step, or specify :pdip
-    reduced_linear_solver=nothing,               # default :constrained_lm, :normal for explicit :projected_lm
+    reduced_linear_solver=nothing,               # :normal for either LM method
     complete_solver=nothing,
     complete_linear_solver=nothing,              # as reduced_linear_solver
-    initial_mu=1e-8,                             # constrained LM starts each ρ stage at μ₀ = initial_mu ‖K_ρ(z₀)‖₂
-    clm_min_step=0.125,                          # shortest Armijo trial for constrained LM
+    initial_mu=1e-8,                             # scale the initial residual norm at each ρ stage
+    min_mu=1e-11,                                # minimum Cholesky shift for constrained LM
+    clm_min_step=1/1024,                         # shortest Armijo trial for constrained LM
     clm_c=0.01,                                 # Armijo decrease for constrained LM
     eta_0=1e-4,                                  # initial damping for ProjectedLM and PDIP
     epsilon_0=1e-10,                             # ε₀, the success tolerance on the unperturbed ‖K₀‖₂
@@ -257,7 +259,7 @@ levels_for(setting, name) = setting isa NamedTuple ? setting[name] : setting
 
 "The linear solvers each solver takes (`reduced_linear_solver`, `complete_linear_solver`), as in src/solver.jl."
 const LINEAR_SOLVERS = (;
-    constrained_lm=(:constrained_lm,),
+    constrained_lm=(:normal,),
     projected_lm=(:normal, :klu, :ldl, :projected_lm),
     pdip=(:svd, :sparseQR_J, :sparseQR_Jᵀ, :klu, :ldl),
 )
@@ -287,7 +289,7 @@ system_label(name) =
 
 "A solver in the console output, with its linear solver."
 function solver_label(solver, linear_solver)
-    solver === :constrained_lm && return "ConstrainedLM (KLU)"
+    solver === :constrained_lm && return "ConstrainedLM (Cholesky)"
     solver === :projected_lm && return "ProjectedLM ($linear_solver)"
     "PDIP ($linear_solver)"
 end
@@ -333,6 +335,7 @@ function validated_settings(overrides)
             error("A paired comparison uses the same linear solver on both Scholtes systems")
     end
     isfinite(settings.initial_mu) && settings.initial_mu > 0 || error("initial_mu must be finite and positive")
+    isfinite(settings.min_mu) && settings.min_mu > 0 || error("min_mu must be finite and positive")
     0 < settings.clm_min_step < 1 || error("clm_min_step must lie in (0, 1)")
     0 < settings.clm_c < 1 || error("clm_c must lie in (0, 1)")
     settings.eta_0 > 0 || error("eta_0 must be positive")
@@ -853,8 +856,9 @@ whole solve. The timed call records no per-step history (record_convergence off)
 the stage's last iterate (stage_history), and the timing should hold the solve alone.
 
 The damping rule depends on the solver.
-  ConstrainedLM starts each stage at μ₀ = initial_mu ‖K_ρ(z₀)‖₂ and sets μ ← min(μ, ‖K_ρ‖₂)
-                after each accepted step. The line search uses clm_min_step and clm_c.
+  ConstrainedLM starts each stage at μ₀ = max(min_mu, initial_mu ‖K_ρ(z₀)‖₂) and sets
+                μ ← max(min_mu, min(μ, ‖K_ρ‖₂)) after each accepted step.
+                Each Cholesky solve uses the prescribed μ without damping retries.
   PDIP          constant, eta_0 (its :klu and :ldl; its other linear solvers have no η);
   ProjectedLM   with :klu constant, eta_0 (η = η_min = η_max); with :normal and :ldl starts each
                 stage at eta_0 and adapts η after each step.
@@ -865,7 +869,8 @@ function stage_options(formulation, settings, ρ)
     (; max_inner_iters, eta_0) = settings
     stage = (; ρ_schedule=[Float64(ρ)], max_inner_iters, tol=settings.epsilon_0, tol_inner=ρ, linear_solver)
     if solver === :constrained_lm
-        return ReducedGOOP.LMOptions(; stage..., initial_μ=settings.initial_mu, c=settings.clm_c, min_step=settings.clm_min_step)
+        return ReducedGOOP.LMOptions(; stage..., initial_μ=settings.initial_mu, min_μ=settings.min_mu,
+            c=settings.clm_c, min_step=settings.clm_min_step)
     end
     solver === :pdip && return ReducedGOOP.PDIPOptions(; stage..., η=eta_0)
     linear_solver === :klu && return ReducedGOOP.LMOptions(; stage..., η=eta_0, η_min=eta_0, η_max=eta_0)
@@ -983,13 +988,13 @@ function solve_system(formulation, problem, θ, initial_guess, settings; context
 end
 
 """
-The solver's setup, made once per solve and passed to each of its stage calls as keywords: for ProjectedLM its
-NewtonStepWorkspace (J_F and, for :normal, the normal equations of J_F J_Fᵀ), which depends only on J's pattern
-(23 ms and 115 MB for the reduced system at quadratic K = 4; made in each of the 13 stage calls instead, it was
-most of a solve's time, and its garbage made the pauses of run 20261112_085029). ConstrainedLM and PDIP take none.
+Both LM methods reuse one NewtonStepWorkspace across all ρ stages of a solve.
+For Cholesky this includes the sparsity pattern of J_F J_Fᵀ and its symbolic factorization.
 """
-solve_setup(formulation) =
-    formulation.solver === :projected_lm ? (; workspace=ReducedGOOP.NewtonStepWorkspace(formulation.kkt, formulation.linear_solver)) : (;)
+function solve_setup(formulation)
+    formulation.solver === :pdip && return (;)
+    (; workspace=ReducedGOOP.NewtonStepWorkspace(formulation.kkt, formulation.linear_solver))
+end
 
 # ── Metrics, saved results and final summary ───────────────────────────────────
 

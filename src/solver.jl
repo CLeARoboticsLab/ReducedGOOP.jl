@@ -289,7 +289,7 @@ Solver tag for the projected Levenberg–Marquardt method:
 struct ProjectedLM <: SolverType end
 
 """Solve the sign-constrained LM subproblem of Algorithm 5.1 at each iteration.
-Use `solve(ConstrainedLM(), kkt, θ; z₀, options = LMOptions(; linear_solver = :constrained_lm, initial_μ = ...))`.
+Use `solve(ConstrainedLM(), kkt, θ; z₀, options = LMOptions())`.
 """
 struct ConstrainedLM <: SolverType end
 
@@ -301,11 +301,10 @@ Options for `ProjectedLM` and `ConstrainedLM`. Only the projected method uses th
   - `max_inner_iters`: Newton steps per stage.
   - `tol`: bar on ‖K₀(z)‖ (K₀ = K_ρ at ρ = 0), checked before every Newton step; below it the solve stops.
     `tol_inner`: bar on ‖K_ρ(z)‖; below it the stage is solved.
-  - `linear_solver`: For `:constrained_lm`, `_newton_step!` calls `_clm_step!` to solve the
-    LM subproblem with nonnegativity constraints. For `:projected_lm`, the default `_newton_step!` is
-    `:normal`. You can also select `:normal`, `:klu` or `:ldl` explicitly.
-  - `initial_μ`: ConstrainedLM starts each ρ stage with μ₀ = initial_μ ‖K_ρ(z₀)‖₂ at the stage's starting point z₀.
-    After each accepted step it sets μₖ₊₁ = min(μₖ, ‖K_ρ(zₖ₊₁)‖₂).
+  - `linear_solver`: ConstrainedLM uses `_clm_step!` with Cholesky (`:normal`).
+    ProjectedLM defaults to `:normal` and also accepts `:projected_lm`, `:klu` or `:ldl`.
+  - `initial_μ`, `min_μ`: ConstrainedLM starts each ρ stage with μ₀ = max(min_μ, initial_μ ‖K_ρ(z₀)‖₂).
+    After each accepted step it sets μₖ₊₁ = max(min_μ, min(μₖ, ‖K_ρ(zₖ₊₁)‖₂)).
   - `η`: the first Levenberg–Marquardt parameter for ProjectedLM. The step on the free coordinates is
     −J_Fᵀ(J_F J_Fᵀ + η²I)⁻¹K_ρ. After each line search η is updated from the gain ratio (the actual over
     the predicted decrease of ½‖K_ρ‖²): multiplied by `1 + exp(-η_loosening_rate)` when the ratio is at
@@ -316,7 +315,8 @@ Options for `ProjectedLM` and `ConstrainedLM`. Only the projected method uses th
     whose gradient pushes it lower is held: it leaves the Levenberg–Marquardt step and takes its own
     scaled gradient step.
   - `β`, `min_step`, `c`: backtrack by α ← β α until ‖K_ρ‖ falls strictly and by at least the
-    fraction c α (Armijo). The line search fails below `min_step`.
+    fraction c α (Armijo). The line search fails below `min_step`. The defaults for
+    `(min_step, c)` are `(1/1024, 0.01)` for ConstrainedLM and `(1e-14, 1e-4)` for ProjectedLM.
   - `record_convergence`: also return the per-iteration histories.
 """
 Base.@kwdef struct LMOptions
@@ -335,19 +335,22 @@ Base.@kwdef struct LMOptions
     τ::Float64 = 0.99
     proj_eps::Float64 = 1e-12
     initial_μ::Float64 = 1e-8
+    min_μ::Float64 = 1e-11
     β::Float64 = 0.5
-    min_step::Float64 = 1e-14
-    c::Float64 = 1e-4
+    min_step::Union{Nothing,Float64} = nothing
+    c::Union{Nothing,Float64} = nothing
     record_convergence::Bool = false
     verbose::Bool = false
 end
 
 """
-    solve(ConstrainedLM(), kkt::GOOPKKTSystem, θ; z₀ = nothing, options = LMOptions(; linear_solver = :constrained_lm))
+    solve(ConstrainedLM(), kkt::GOOPKKTSystem, θ; z₀ = nothing, options = LMOptions())
     solve(ProjectedLM(), kkt::GOOPKKTSystem, θ; z₀ = nothing, options = LMOptions())
 
 ConstrainedLM enforces nonnegativity in the LM subproblem. It tests z + α δz directly and allows
-zeros on `kkt.nonnegative_dims`. It initializes μ at each ρ stage and needs no caller workspace.
+zeros on `kkt.nonnegative_dims`. Updating the active nonnegativity constraints leaves μ unchanged.
+After accepting the step, the solver updates μ using the new residual norm. A failed Cholesky
+factorization or inaccurate linear solve ends the solve with `:factorization_failed`.
 
 The projected Levenberg–Marquardt method: Newton's method on K_ρ(z) = 0 for each relaxation ρ, 
     keeping `kkt.nonnegative_dims` positive. Each Newton step differs from PDIP's in four places:
@@ -372,20 +375,22 @@ function solve(
     θ::AbstractVector{<:Real};
     z₀ = nothing,
     options::LMOptions = _default_options(method),
-    workspace = method isa ConstrainedLM ? nothing : NewtonStepWorkspace(kkt, options.linear_solver),
+    workspace = NewtonStepWorkspace(kkt, options.linear_solver),
 )
-    (; ρ_schedule, max_inner_iters, tol, tol_inner, initial_μ, η) = options
+    (; ρ_schedule, max_inner_iters, tol, tol_inner, initial_μ, min_μ, η) = options
     (; η_min, η_max, gain_low, gain_high, η_tightening_rate, η_loosening_rate) = options
-    (; τ, proj_eps, β, min_step, c, record_convergence, verbose) = options
-    # An explicit choice of :normal, :klu or :ldl also selects ProjectedLM.
-    linear_solver = options.linear_solver in (:normal, :klu, :ldl) ? :projected_lm : options.linear_solver
-    constrainedLM = linear_solver === :constrained_lm
-    projectedLM = linear_solver === :projected_lm
-    if method isa ConstrainedLM
-        constrainedLM || throw(ArgumentError("ConstrainedLM requires linear_solver = :constrained_lm"))
+    (; τ, proj_eps, β, record_convergence, verbose) = options
+    constrainedLM = method isa ConstrainedLM
+    projectedLM = method isa ProjectedLM
+    min_step = something(options.min_step, constrainedLM ? 1/1024 : 1e-14)
+    c = something(options.c, constrainedLM ? 0.01 : 1e-4)
+    if constrainedLM
+        options.linear_solver === :normal || throw(ArgumentError("ConstrainedLM requires :normal (Cholesky)"))
         isfinite(initial_μ) && initial_μ > 0 || throw(ArgumentError("initial_μ must be finite and positive"))
+        isfinite(min_μ) && min_μ > 0 || throw(ArgumentError("min_μ must be finite and positive"))
     else
-        projectedLM || throw(ArgumentError("ProjectedLM requires :projected_lm, :normal, :klu or :ldl."))
+        options.linear_solver in (:projected_lm, :normal, :klu, :ldl) ||
+            throw(ArgumentError("ProjectedLM requires :projected_lm, :normal, :klu or :ldl."))
         isfinite(η) && η > 0 || throw(ArgumentError("η must be finite and positive, got $η"))
         0 < η_min <= η_max || throw(ArgumentError("η_min and η_max must satisfy 0 < η_min <= η_max"))
         0 <= gain_low < gain_high ||
@@ -427,11 +432,9 @@ function solve(
     # :normal) come from the workspace, made once per KKT system and linear solver.
     J = kkt.∇K_ρ!.result_buffer
     previous_step = nothing # Reuse the active nonnegativity constraints from the preceding LM step.
-    if projectedLM
-        workspace.J === J && workspace.linear_solver === options.linear_solver ||
-            throw(ArgumentError("workspace was made for another KKT system or linear solver"))
-        (; J_F, normal_equations) = workspace
-    end
+    !isnothing(workspace) && workspace.J === J && workspace.linear_solver === options.linear_solver ||
+        throw(ArgumentError("workspace was made for another KKT system or linear solver"))
+    (; J_F, normal_equations) = workspace
     K_ρ = zeros(kkt.kkt_dimension) # K_ρ(z)
     K_ρ_trial = zeros(kkt.kkt_dimension) # K_ρ(z_trial)
     K₀ = zeros(kkt.kkt_dimension) # K₀(z): K_ρ(z) at ρ = 0 (for the Scholtes system with u = ũ = ŭ = 0), for ‖K₀‖
@@ -458,8 +461,8 @@ function solve(
         kkt.K_ρ!(K_ρ, z; θ, ρ)
         norm_K_ρ = norm(K_ρ)
         if constrainedLM
-            # Restart the Kanzow rule for each ρ, using the unsquared residual norm.
-            μ = initial_μ * norm_K_ρ
+            # Restart the Kanzow rule at each ρ and keep the Cholesky shift at least min_μ.
+            μ = max(min_μ, initial_μ * norm_K_ρ)
             η = sqrt(μ)
         end
         termination_reason = :max_inner_iters
@@ -491,9 +494,9 @@ function solve(
             kkt.∇K_ρ!(J, z; θ, ρ)
             if constrainedLM
                 previous_step = try
-                    _newton_step!(δz, J, K_ρ, linear_solver, η; z, kkt.nonnegative_dims, warm = previous_step)
+                    _newton_step!(δz, J, K_ρ, :constrained_lm, η; z, kkt.nonnegative_dims, warm = previous_step, workspace)
                 catch err
-                    err isa LinearAlgebra.SingularException || rethrow()
+                    err isa Union{LinearAlgebra.SingularException, LinearAlgebra.PosDefException} || rethrow()
                     termination_reason = :factorization_failed
                     break
                 end
@@ -562,7 +565,6 @@ function solve(
             end
 
             record_convergence && push!(η_history, constrainedLM ? η : step.η)
-            # Update damping μ 
             if projectedLM
                 # η from the gain ratio, the actual over the predicted decrease of ½‖K_ρ‖².
                 gain_ratio = -Inf
@@ -583,7 +585,8 @@ function solve(
                     η_loosening_rate,
                 )
             elseif constrainedLM && accepted
-                μ = min(μ, norm_K_ρ_trial)
+                # Set the damping for the next LM step from the accepted residual.
+                μ = max(min_μ, min(μ, norm_K_ρ_trial))
                 η = sqrt(μ)
             end
             if !accepted
@@ -653,13 +656,12 @@ function _scheduled_η(η, gain_ratio, α; gain_low, gain_high, η_min, η_max, 
 end
 
 # ──────────────────────────────────────────────────────────────────────────────────────────────────────
-# 3. The Newton step, shared by both solvers
-# Also the workspace of the `:normal` linear solver (`_NormalEquations`), which `ProjectedLM` keeps in its
-# `NewtonStepWorkspace`: built once per KKT system, reused at every Newton step of every solve given it.
+# 3. The Newton step and the workspace shared by both LM methods
 # ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
 """
-Compute δz for PDIP or either LM method. For `:constrained_lm`, pass the full Jacobian, z and nonnegative_dims.
+Compute δz for PDIP or either LM method. The `:constrained_lm` branch takes the full Jacobian, z
+and nonnegative_dims and uses Cholesky on the free coordinates without damping retries.
 The constrained solve returns a mask of the active nonnegativity constraints and the number of passes,
 or `nothing` if it reaches the pass limit.
 ProjectedLM passes the masked Jacobian J_F. The other regularized solvers take the LM step with parameter η,
@@ -667,18 +669,19 @@ ProjectedLM passes the masked Jacobian J_F. The other regularized solvers take t
 solve the balanced augmented system [ηI J; Jᵀ −ηI] [w; δz] = [−K_ρ; 0]; `:normal` factorizes JJᵀ + η²I
 itself, kept in `normal_equations` from one step to the next. Returns `(; fallback, η)`: `fallback` is 1
 when the step fell back to the `:svd` step (`:sparseQR_Jᵀ` with J without full row rank, or a singular or
-failed factorization), else 0; `η` is the η the step used (`:normal` raises it when its factorization fails).
+failed factorization), else 0; `η` is the η the step used (ProjectedLM with `:normal` raises it on failure).
 """
 #TODO: Same treatment (as :normal) for :klu and :ldl: Fill the augmented matrix (K) in place and reuse symbolic factorization (https://klu.juliasparse.org/dev/)
 function _newton_step!(
     δz, J, K_ρ, linear_solver, η, normal_equations = _normal_equations(J, linear_solver);
-    z = nothing, nonnegative_dims = nothing, warm = nothing,
+    z = nothing, nonnegative_dims = nothing, warm = nothing, workspace = nothing,
 )
     m, n = size(J)
     if linear_solver === :constrained_lm
         (isnothing(z) || isnothing(nonnegative_dims)) &&
             throw(ArgumentError(":constrained_lm requires z and nonnegative_dims"))
-        return _clm_step!(δz, J, K_ρ, η, z, nonnegative_dims; warm)
+        isnothing(workspace) && (workspace = NewtonStepWorkspace(J, :normal))
+        return _clm_step!(δz, J, K_ρ, η, z, nonnegative_dims; warm, workspace)
     elseif linear_solver === :svd
         # :svd: the minimum-norm step −J⁺K_ρ by the dense pseudoinverse (Algorithm 5.1).
         δz .= pinv(Matrix(J)) * (-K_ρ)
@@ -716,9 +719,8 @@ function _newton_step!(
         end
         δz .= view(factor \ [-K_ρ; zeros(n)], (m + 1):(m + n))
     elseif linear_solver in (:normal, :projected_lm)
-        # :normal: −Jᵀ(JJᵀ + η²I)⁻¹K_ρ by a sparse Cholesky (CHOLMOD) of JJᵀ + η²I. A failed factorization
-        # (η² below the round-off of JJᵀ when J is rank-deficient) retries with 100 η, up to 5 times, and
-        # then takes the :svd step, as ScholtesReducedGOOP.jl does.
+        # Projected LM retries a failed Cholesky factorization with 100η up to five times
+        # before taking the :svd step.
         JJᵀ = _gram!(normal_equations, J)
         η₀ = η
         for _ in 0:5
@@ -728,7 +730,7 @@ function _newton_step!(
                 mul!(δz, transpose(J), w)
                 all(isfinite, δz) && return (; fallback = 0, η)
             end
-            η *= 100
+            η *= 100 # retry with larger damping
         end
         δz .= pinv(Matrix(J)) * (-K_ρ) # every factorization failed: the :svd step
         return (; fallback = 1, η = η₀)
@@ -740,15 +742,12 @@ end
 
 """
 Minimize ‖Jδz + r‖² + μ‖δz‖² subject to (z + δz)[idx] ≥ 0.
-Let H index the active nonnegativity constraints, so z_H + δz_H = 0.
-Solve on the free coordinates F with η = √μ via KLU:
-    [ ηI   J_F ] [ w    ]   [ r + J_H δz_H ]
-    [ J_Fᵀ −ηI ] [−δz_F ] = [ 0             ].
-This keeps η explicit when adding μ to the diagonal of J_F J_Fᵀ would round it away.
-For i in H, the multiplier of z_i + δz_i ≥ 0 is η((Jᵀw)_i − ηz_i) for the half-squared objective.
-`warm` supplies the active nonnegativity constraints from the previous step. Each new system is factored afresh.
+Let H index the active nonnegativity constraints and F the free coordinates. Set δz_H = −z_H
+and use Cholesky to solve (J_F J_Fᵀ + μI)v = r + J_H δz_H. Then δz_F = −J_Fᵀv.
+With η = √μ and w = ηv, the multiplier for i in H is η((Jᵀw)_i − ηz_i) for the half-squared objective.
+`warm` supplies the active nonnegativity constraints from the previous step.
 """
-function _clm_step!(δz, J, r, η, z, idx; warm = nothing)
+function _clm_step!(δz, J, r, η, z, idx; warm = nothing, workspace)
     m, n = size(J)
     # 1. Start with the previous step's active nonnegativity constraints.
     #    Without a warm start, use the indices in idx where z[i] = 0.
@@ -759,21 +758,21 @@ function _clm_step!(δz, J, r, η, z, idx; warm = nothing)
     flipped = Int[]
     fewest, stalled = typemax(Int), 0
     feasible = nothing
+    previous_w, previous_product = zeros(m), zeros(n)
+    residual, Δv, Jᵀw = zeros(m), zeros(m), zeros(n)
     # Limit the effect of correcting a free coordinate on the linearized residual.
     residual_tol = 1e-10 * norm(r, Inf)
+    # Each pass fixes z[i] + δz[i] = 0 for active nonnegativity constraints and solves for
+    # the free coordinates with one Cholesky factorization. If feasibility or multiplier
+    # signs require changing which constraints are active, repeat with the same damping μ.
     for pass in 1:(10n + 100)
         # 2. Set δz_H = −z_H and solve for the free coordinates δz_F.
-        #    KLU factors the augmented system anew on each pass.
-        free = findall(.!active)
         fill!(δz, 0.0)
-        δz[active] .= .-z[active]
-        J_F = J[:, free]
-        nf = length(free)
-        A = [SparseArrays.sparse(η*I, m, m) J_F; J_F' SparseArrays.sparse(-η*I, nf, nf)]
-        solution = KLU.klu(A) \ [r + J * δz; zeros(nf)]
-        δz[free] .= .-view(solution, (m + 1):(m + nf))
-        w = view(solution, 1:m)
-        Jᵀw = transpose(J) * w
+        for i in idx
+            active[i] && (δz[i] = -z[i])
+        end
+        w = _clm_normal!(δz, Jᵀw, J, r, η, idx, active, workspace, residual, Δv)
+        isnothing(w) && throw(LinearAlgebra.SingularException(0))
 
         # 3. Check each nonnegativity constraint, allowing for roundoff.
         #    If active, mark it for release when its multiplier η * (Jᵀw[i] - η * z[i]) < 0.
@@ -801,7 +800,19 @@ function _clm_step!(δz, J, r, η, z, idx; warm = nothing)
         end
         isempty(flipped) && return (; active, passes = pass)
 
-        # 4. Apply all marked changes together until progress stalls for five passes.
+        # 4. Update the active nonnegativity constraints using successive dual points.
+        if pass < 100
+            if pass == 1
+                previous_w .= w
+                previous_product .= Jᵀw
+                active[flipped] .= .!active[flipped]
+            else
+                _clm_dual_update!(active, previous_w, previous_product, w, Jᵀw, J, r, η, z, idx, flipped)
+            end
+            continue
+        end
+
+        # 5. From pass 100, apply all marked changes together until progress stalls for five passes.
         #    Then move toward δz until a new nonnegativity constraint becomes active.
         #    If δz is feasible, release only the constraint with the most negative multiplier.
         stalled = length(flipped) < fewest ? 0 : stalled + 1
@@ -828,6 +839,87 @@ function _clm_step!(δz, J, r, η, z, idx; warm = nothing)
         end
     end
     nothing
+end
+
+# With δz_H = −z_H, solve (J_F J_Fᵀ + η²I)v = r + J_H δz_H and take δz_F = −J_Fᵀv.
+function _clm_normal!(δz, Jᵀw, J, r, η, idx, active, workspace, residual, Δv)
+    (; J_F, normal_equations) = workspace
+    # Zero the held columns in place to preserve the pattern used by _gram!.
+    copyto!(SparseArrays.nonzeros(J_F), SparseArrays.nonzeros(J))
+    for i in idx
+        active[i] && fill!(view(SparseArrays.nonzeros(J_F), SparseArrays.nzrange(J_F, i)), 0.0)
+    end
+    factor = _cholesky!(normal_equations, _gram!(normal_equations, J_F), η)
+    issuccess(factor) || return nothing
+    rhs = normal_equations.minus_K_ρ
+    mul!(rhs, J, δz)
+    rhs .+= r
+    v = ldiv!(normal_equations.w, factor, rhs)
+    mul!(δz, transpose(J_F), v, -1.0, 1.0)
+
+    # At small μ the product J_Fᵀv can lose digits. Refine the step directly
+    # with the same factor, keeping the active coordinates fixed.
+    tolerance = sqrt(eps(Float64)) * norm(rhs, Inf)
+    for refinement in 0:2
+        mul!(residual, J, δz)
+        @. residual = (r + residual) - η^2 * v
+        err = norm(residual, Inf)
+        err <= tolerance * sqrt(eps(Float64)) && break
+        if refinement == 2
+            err <= tolerance || return nothing
+            break
+        end
+        ldiv!(Δv, factor, residual)
+        mul!(δz, transpose(J_F), Δv, -1.0, 1.0)
+        v .+= Δv
+    end
+    w = v
+    w .*= η
+    mul!(Jᵀw, transpose(J), w)
+    for i in eachindex(active)
+        active[i] || (Jᵀw[i] = -η * δz[i])
+    end
+    w
+end
+
+# For q = Jᵀv the dual gradient is η²v − ηr + J min(q, ηz), clipping only on idx.
+# Bisect its directional derivative on the segment from v to w. This search
+# chooses active nonnegativity constraints and leaves the outer Armijo step alone.
+function _clm_dual_update!(active, v, q, w, Jᵀw, J, r, η, z, idx, flipped)
+    Δv, Δq = w - v, Jᵀw - q
+    clipped = copy(q)
+    for i in idx
+        clipped[i] = min(q[i], η * z[i])
+    end
+    a = dot(Δv, η^2 * v - η * r + J * clipped)
+    b = η^2 * dot(Δv, Δv) + dot(Δq, Δq)
+    lo, hi = 0.0, 1.0
+    for _ in 1:36
+        α = (lo + hi) / 2
+        slope = a + α * b
+        for i in idx
+            excess = q[i] - η * z[i]
+            slope += Δq[i] * (max(excess, 0.0) - max(excess + α * Δq[i], 0.0))
+        end
+        if slope < 0
+            lo = α
+        else
+            hi = α
+        end
+    end
+    @. v += hi * Δv
+    @. q += hi * Δq
+    changed = false
+    for i in idx
+        next_active = q[i] > η * z[i]
+        changed |= next_active != active[i]
+        active[i] = next_active
+    end
+    if !changed
+        active[flipped] .= .!active[flipped]
+        v .= w
+        q .= Jᵀw
+    end
 end
 
 """
@@ -915,9 +1007,9 @@ end
 """
     NewtonStepWorkspace(kkt::GOOPKKTSystem, linear_solver::Symbol)
 
-What the Newton step builds from J's pattern alone: J_F, a copy of J's pattern (ProjectedLM's J with the held
-columns zeroed), and for `:normal` the normal equations of J_F J_Fᵀ with their CHOLMOD factor (`nothing` for the
-other linear solvers). Neither depends on θ, ρ or the iterate, so one workspace serves every solve of `kkt`.
+Both LM methods reuse J_F, a copy of J with the columns of the held coordinates zeroed.
+For Cholesky the workspace also stores the normal equations and their CHOLMOD factor.
+The sparsity pattern stays fixed across θ, ρ and iterates.
 """
 struct NewtonStepWorkspace{T1,T2}
     "The KKT system's Jacobian buffer (`kkt.∇K_ρ!.result_buffer`); it identifies the system served."
@@ -930,8 +1022,10 @@ struct NewtonStepWorkspace{T1,T2}
     normal_equations::T2
 end
 
-function NewtonStepWorkspace(kkt::GOOPKKTSystem, linear_solver::Symbol)
-    J = kkt.∇K_ρ!.result_buffer
+NewtonStepWorkspace(kkt::GOOPKKTSystem, linear_solver::Symbol) =
+    NewtonStepWorkspace(kkt.∇K_ρ!.result_buffer, linear_solver)
+
+function NewtonStepWorkspace(J::SparseArrays.SparseMatrixCSC, linear_solver::Symbol)
     J_F = copy(J)
     NewtonStepWorkspace(J, linear_solver, J_F, _normal_equations(J_F, linear_solver))
 end

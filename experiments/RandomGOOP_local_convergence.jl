@@ -7,9 +7,9 @@ and seeds, so the instance is one of Table 2's), each system (the study's reduce
 Scholtes form, and the complete Scholtes form) and each ρ in `rhos` (1 and 0.1, as Fig 4 has them), with
 the study's solver settings (by default ConstrainedLM for both):
 
- 1. the center y*_ρ: the system's solution at ρ, from the study's cold start at z = 0 down the stages in `rhos`,
-    each to ‖K_ρ‖₂ < `tol_inner` (`centers`);
- 2. `num_starts` starts around y*_ρ, in each of `modes`:
+ 1. the center y*_ρ: solve independently at each ρ from the same cold start with primal z = 0
+    until ‖K_ρ‖₂ < `tol_inner` (`centers`);
+ 2. `num_starts` starts around y*_ρ, reusing the same random draws across ρ for each mode:
       `:primal_only`    drawn uniformly from the ball of `radius` in the primal coordinates
                         (`ReducedGOOP.ball_starts`); the duals and slacks stay (fixed) at y*_ρ's values. The reduced and
                         the complete system get the same primal offsets;
@@ -24,7 +24,7 @@ the study's solver settings (by default ConstrainedLM for both):
 Writes, to a new directory under `output_dir`: traces.csv (one row per iterate: mode, class, K, system, ρ, start,
 step, ‖K_ρ‖₂, the step size taken from it; accepted runs only), starts.csv (one row per start: its distance
 ‖z₀ − y*_ρ‖₂ from y*_ρ, whether its run was accepted and, if so, the run's outcome), centers.csv (per class,
-system and ρ: ‖K_ρ‖₂ at y*_ρ), results.jls and run_info.txt; then the figure, by
+system and ρ: ‖K_ρ‖₂ at y*_ρ), results.jls and run_info.txt; then summary and individual trajectory plots by
 `RandomGOOP_plotting.py --local-convergence`.
 
     julia --project=experiments -e 'include("experiments/RandomGOOP_local_convergence.jl");
@@ -42,10 +42,8 @@ const MRG = MonteCarlo_RandomGOOP
 const MCI = MRG.MCI
 
 """
-Default settings; replace entries with `run(overrides = (; num_starts = 5))`. The instances are the study's
-(`study_overrides` changes the study's settings they are sampled and solved with, each system's solver and
-linear solver among them; by default none).
-This script sets no solver of its own; it takes the solver from the settings in MonteCarlo_RandomGOOP.jl.
+Replace defaults with `run(overrides = (; num_starts = 5))`. The local study inherits the solvers
+from MonteCarlo_RandomGOOP.jl and allows smaller CLM line-search steps at the tighter tolerance.
 """
 default_settings() = (;
     modes=[:primal_only, :whole_iterate],  # the start modes, each a figure
@@ -57,7 +55,7 @@ default_settings() = (;
     seed=1,                                # the starts' random stream (start_rng)
     tol_inner=1e-11,                       # a run stops at ‖K_ρ‖₂ < tol_inner
     max_inner_iters=1000,                  # t_max
-    study_overrides=(;),
+    study_overrides=(; clm_min_step=1e-10),
     output_dir=joinpath(dirname(@__DIR__), "output", "random_goop_local_convergence"),
 )
 
@@ -66,6 +64,7 @@ function validated_settings(overrides)
     unknown = setdiff(keys(overrides), keys(defaults))
     isempty(unknown) || error("Unknown setting(s) in overrides: $(join(unknown, ", "))")
     settings = merge(defaults, overrides)
+    settings = merge(settings, (; study_overrides=merge(defaults.study_overrides, settings.study_overrides)))
     all(in((:primal_only, :whole_iterate)), settings.modes) || error("modes must be :primal_only and/or :whole_iterate")
     study = MRG.validated_settings(settings.study_overrides)
     settings.rhos == study.rho_schedule[1:length(settings.rhos)] ||
@@ -74,11 +73,10 @@ function validated_settings(overrides)
 end
 
 """
-The starts' random stream for one class, ρ and mode: the reduced and the complete system draw from the same
-state, so in `:primal_only` (as many primal coordinates) they get the same offsets.
+Reuse the original ρ = 1 stream (+10) at every ρ. Both systems also draw the same primal-only offsets.
 """
-start_rng(settings, class_index, rho_index, mode) =
-    Xoshiro(settings.seed + 1000class_index + 10rho_index + findfirst(==(mode), (:primal_only, :whole_iterate)))
+start_rng(settings, class_index, mode) =
+    Xoshiro(settings.seed + 1000class_index + 10 + findfirst(==(mode), (:primal_only, :whole_iterate)))
 
 """
 Draw offsets δ uniformly from the ball of `radius`. Use z_k + δ_k on unrestricted coordinates and
@@ -133,20 +131,18 @@ function fixed_rho_options(formulation, settings, study, ρ)
 end
 
 """
-The centers y*_ρ of one system: from the study's cold start (MonteCarlo_RandomGOOP.cold_initialization), one
-stage per ρ in `rhos`, each started at the previous one's solution and solved to ‖K_ρ‖₂ < `tol_inner`
-(fixed_rho_options). Errors unless every stage gets there.
+Compute each center y*_ρ from a fresh copy of the same cold start. Only the subsequent solves
+from perturbations of y*_ρ contribute to the local convergence plots.
 """
 function centers(formulation, θ, initial_guess, settings, study)
     (; kkt) = formulation
-    y = MRG.cold_initialization(formulation, initial_guess, θ, study)
+    cold = MRG.cold_initialization(formulation, initial_guess, θ, study)
     map(settings.rhos) do ρ
         options = fixed_rho_options(formulation, settings, study, ρ)
-        output = ReducedGOOP.solve(MRG.solver_method(formulation), kkt, θ; z₀=y, options)
+        output = ReducedGOOP.solve(MRG.solver_method(formulation), kkt, θ; z₀=copy(cold), options)
         output.termination_reason === :inner_tolerance_reached ||
             error("the stage ρ = $ρ ended with $(output.termination_reason), ‖K_ρ‖₂ = $(output.norm_K_ρ)")
-        y = output.z
-        copy(y)
+        copy(output.z)
     end
 end
 
@@ -157,8 +153,8 @@ function run(; overrides=(;))
         "$(MRG.system_label(:scholtes_complete)) by $(MRG.solver_label(MRG.solver_settings(study, :complete)...)): $(settings.num_starts) starts in the ball of radius ",
         "$(settings.radius) around y*_ρ, ρ ∈ $(settings.rhos), modes $(settings.modes). Output: $directory")
     traces, starts_rows, center_rows, records = Any[], Any[], Any[], Any[]
-    classes = filter(c -> haskey(settings.instances, c.name), MRG.objective_classes(study))
-    for (class_index, class) in enumerate(classes)
+    for (class_index, class) in enumerate(MRG.objective_classes(study))
+        haskey(settings.instances, class.name) || continue
         (; num_levels, trial) = settings.instances[class.name]
         instance = MRG.sample_instances(MRG.instance_rng(class, num_levels, study), class, num_levels, study)[trial]
         systems = MRG.build_systems(class, num_levels, study)
@@ -167,12 +163,12 @@ function run(; overrides=(;))
         for (system, formulation) in MRG.solved_systems(systems)
             (; kkt) = formulation
             ys = centers(formulation, θ, initial_guess, settings, study)
-            for (rho_index, (ρ, center)) in enumerate(zip(settings.rhos, ys))
+            for (ρ, center) in zip(settings.rhos, ys)
                 residual = zeros(kkt.kkt_dimension)
                 kkt.K_ρ!(residual, center; θ, ρ)
                 push!(center_rows, (class.name, num_levels, system, ρ, kkt.variable_dimension, length(kkt.primal_dims), norm(residual)))
                 for mode in settings.modes
-                    rng = start_rng(settings, class_index, rho_index, mode)
+                    rng = start_rng(settings, class_index, mode)
                     starts = starts_around(formulation, center, mode, settings, study, rng)
                     # A run is accepted when it reaches ‖K_ρ‖₂ < tol_inner; solve_multi keeps those, with their
                     # starts, and merges their primal points.
