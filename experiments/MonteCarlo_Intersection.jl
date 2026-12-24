@@ -2,25 +2,27 @@
 Monte Carlo check of whether reduced-GOOP solutions also solve the complete KKT system,
 on the two-player intersection game from Intersection.jl.
 
+Both Scholtes systems use constrained LM with Cholesky by default. Set `linear_solver=:normal` for projected LM.
 For every objective variant and every sampled initial state:
- 1. Solve the REDUCED KKT system (in Scholtes form) with ProjectedLM down `rho_schedule`, starting from
+ 1. Solve the REDUCED KKT system down `rho_schedule`, starting from
     Intersection's yielding initial guess (with :unicycle, the double integrator's solution of
     the same instance). Every solve, reduced or complete, is accepted iff
     its unrelaxed KKT residual ‖K₀‖/√m is at most `tol` (reduced) or `complete_tol`. A ρ chain
-    runs all its stages and is judged, and kept, at the stage with the lowest ‖K₀‖; a complete
-    check likewise keeps its best try.
- 2. For an accepted reduced solution, test each COMPLETE formulation in each mode:
+    retains the stage with the lowest ‖K₀‖. Constrained LM can retry a rejected reduced
+    solve with different damping or a fixed-primal check starting at a larger ρ. All attempts
+    count toward solve time. Set `clm_retry=false` to disable retries.
+ 2. For an accepted reduced solution, check the COMPLETE system in the selected modes:
       :fixed_primal  keep the reduced trajectory fixed and solve only for the other complete
-                     variables (multipliers, slacks) with ProjectedLM, x entering as a parameter.
+                     variables (multipliers and slacks), with x entering as a parameter.
                      A pass means the complete system holds, to tolerance, with the reduced trajectory.
-      :warmstart     solve the whole complete system with ProjectedLM from the mapped reduced
+      :warmstart     solve the whole complete system from the mapped reduced
                      solution, and report how far the trajectory moves.
 
 Terms
   scholtes   generate_slacked_scholtes_complete_kkt_system(goop), solved along a complete-system ρ schedule.
   R, K₀      residual norm at the stage's ρ, and at ρ = 0 with u = 0; always reported as RMS,
              norm / √(number of equations).
-  physical   the stacked trajectory z, ordered player, knot, [px, py, vx, vy, ax, ay];
+  physical   the trajectory z, ordered player, knot, [px, py, vx, vy, ax, ay];
              [px, py, v, ψ, a, ω] with dynamics_model = :unicycle.
 
     julia --project=experiments experiments/MonteCarlo_Intersection.jl
@@ -216,11 +218,9 @@ function instance_inputs(instance, flatten_parameters, dynamics, settings; doubl
 end
 
 """
-A :unicycle instance's initial guess: solve the same instance with the planar double integrator, from
-its yielding guess and with a double-integrator run's reduced solver settings for the objective
-(reduced_solver_settings, not the unicycle's), and read each knot of its best stage as a unicycle
-state. ψ is the direction of
-travel, clamped to the hard heading limit, or the lane heading where the car is nearly stopped; v is
+A :unicycle instance's initial guess: solve the same instance with the planar double integrator
+from its yielding guess and read each knot of its best stage as a unicycle state.
+ψ is the direction of travel, clamped to the hard heading limit, or the lane heading where the car is nearly stopped. v is
 the velocity along ψ; a and ω are the changes between knots. Positions stay the double integrator's,
 so the guess need not satisfy the unicycle dynamics. Returns the guess and the double-integrator solve.
 """
@@ -229,12 +229,17 @@ function double_integrator_guess(double_integrator, instance, settings)
     # The sampled unicycle states [px, py, v, ψ] as double-integrator states [px, py, vx, vy].
     states = [[s[1], s[2], s[3] * cos(s[4]), s[3] * sin(s[4])] for s in instance.states]
     (; θ, initial_guess) = instance_inputs((; states), flatten_parameters, dynamics, settings)
+    # Use stronger initial damping for the auxiliary solve that supplies the unicycle trajectory.
+    guess_settings = merge(settings, (;
+        dynamics_model=:planar_double_integrator,
+        initial_mu=something(settings.initial_mu, 3e-4),
+    ))
     reduced = solve_reduced(
         reduced_kkt,
         problem,
         θ,
         initial_guess,
-        reduced_solver_settings(merge(settings, (; dynamics_model=:planar_double_integrator)), variant.name);
+        reduced_solver_settings(guess_settings, variant.name);
         workspace=reduced_workspace,
         context="double integrator",
         io=devnull,
@@ -275,7 +280,7 @@ default_settings() = (;
     rng_seed=123,                                # Xoshiro seed for sampling
     objective_variants=(:quadratic, :cosh),                 # names in objective_variants(settings); (:quadratic, :cosh)
     complete_formulations=(:scholtes,),             # names in `builders` (run)
-    comparison_modes=(:fixed_primal,),           # names in `modes` (run)               ; (:fixed_primal, :warmstart)
+    comparison_modes=(:fixed_primal,),           # add :warmstart to measure changes in the trajectory
     # Scenario (Intersection.jl). Units m, s; state [px, py, vx, vy], or [px, py, v, ψ] for the unicycle;
     # P1 drives along x, P2 along y.
     dynamics_model=:planar_double_integrator,    # or :unicycle, which replaces the unicycle_defaults() entries
@@ -306,23 +311,28 @@ default_settings() = (;
     #! format: off
     rho_schedule          = [1e-2, 1e-3, 1e-4, 1e-5, 1e-6, 1e-7, 1e-8, 1e-9], # reduced system
     #! format: on
-    max_inner_iters=1000,                        # Newton steps per ρ stage
-    linear_solver=:normal,                       # LMOptions.linear_solver
-    # Reduced solver overrides, a :unicycle run's guess solve included; nothing selects the defaults for each
-    # dynamics and objective (reduced_solver_settings).
-    eta_0=nothing,                               # initial regularization η at each ρ
-    proj_eps=nothing,                            # LMOptions.proj_eps
-    # Complete solver overrides; nothing selects the defaults for each dynamics, objective, and mode.
-    complete_rho_schedule=nothing,
+    complete_rho_schedule=nothing,               # default schedule depends on the verification mode
+    max_inner_iters=nothing,                     # override the per-stage iteration limit for both systems
+    linear_solver=:constrained_lm,               # use :projected_lm, :normal, :klu or :ldl for projected LM
+    # Constrained LM starts each ρ stage at μ₀ = max(min_mu, initial_mu ‖K_ρ‖₂).
+    initial_mu=nothing,                          # use the model and objective defaults in reduced_solver_settings
+    complete_initial_mu=1e-6,
+    min_mu=1e-11,
+    clm_min_step=1e-10,
+    clm_c=1e-4,
+    clm_retry=true,                              # retry rejected solves with constrained LM
+    # Projected LM only. Use the settings for each model and objective unless overridden.
+    eta_0=nothing,
+    proj_eps=nothing,
     complete_eta_0=nothing,
     retry_eta=nothing,                           # replace all default retries with this damping list, or [] for a single try
     # Acceptance: a solve is accepted iff its unrelaxed KKT residual ‖K₀‖ / √(number of equations) <= tol,
     # at the best stage of its ρ chain (and, for a complete check, its best try).
     tol=2e-4,                                    # reduced system
     complete_tol=1e-3,                           # complete systems
-    inner_ρ_tol=1e-2,                            # a ρ stage's inner stop: ‖K_ρ‖/√m < min(ρ, inner_ρ_tol). 1.0 for old behavior
+    inner_ρ_tol=1e-2,                            # stop a stage when ‖K_ρ‖/√m < min(ρ, inner_ρ_tol)
     # Complete-system start (complete_initialization)
-    positive_floor=1e-10,                        # floor for every nonnegative variable
+    positive_floor=1e-10,                        # initial floor for σ and minimum margin for preference slacks
     # Trajectory comparison, :warmstart mode
     error_scales=(; position=1.0, velocity=1.0, control=1.0), # m, m/s, m/s²; :unicycle, see trajectory_metrics
     small_rms=0.01,                              # "small adjustment": every group's scaled RMS <= small_rms
@@ -343,10 +353,8 @@ unicycle_defaults() = (;
 )
 
 """
-Resolve the reduced solver settings for an objective: the initial regularization η₀ at each ρ, the
-projection threshold proj_eps, and the σ floor s_floor of each stage's start (initialize_scholtes!).
-They were tuned at the 2e-4 RMS cutoff. The double integrator's cosh objective needs the larger η₀,
-and its quadratic objective loses trials with it.
+Choose the initial σ floor and damping for the reduced system. Projected LM also
+uses a projection threshold.
 """
 function reduced_solver_settings(settings, variant)
     eta_0, proj_eps, s_floor = 1e-2, 1e-3, 1e-8
@@ -355,7 +363,36 @@ function reduced_solver_settings(settings, variant)
     elseif variant === :cosh
         eta_0, s_floor = 3e-1, 1e-6
     end
+    if settings.linear_solver === :constrained_lm
+        quadratic_unicycle = is_unicycle(settings) && variant === :quadratic
+        initial_mu = quadratic_unicycle ? 3e-3 : is_unicycle(settings) ? 3e-4 : 3e-5
+        final_stage_iters = something(settings.max_inner_iters, is_unicycle(settings) ? 2000 : 100)
+        retries = NamedTuple[]
+        if settings.clm_retry && isnothing(settings.initial_mu)
+            if is_unicycle(settings)
+                # First reinitialize the slacks through ρ = 1e-5. On later attempts,
+                # reuse the entire iterate after the first stage.
+                push!(retries, (; initial_mu=1e-4, reuse_from_ρ=1e-6, max_inner_iters=something(settings.max_inner_iters, 200)))
+                for scale in (quadratic_unicycle ? (1e-2, 1e-3) : (3e-3,))
+                    push!(retries, (; initial_mu=scale, reuse_from_ρ=1e-3))
+                end
+            else
+                limit = something(settings.max_inner_iters, 1000)
+                push!(retries, (; initial_mu=3e-4, final_stage_iters=limit))
+                push!(retries, (; initial_mu=1e-4, reuse_from_ρ=1e-6, final_stage_iters=limit))
+            end
+        end
+        return merge(settings, (;
+            initial_mu=something(settings.initial_mu, initial_mu),
+            max_inner_iters=something(settings.max_inner_iters, 100),
+            final_stage_iters,
+            reuse_from_ρ=1e-4,
+            retries,
+            s_floor,
+        ))
+    end
     merge(settings, (;
+        max_inner_iters=something(settings.max_inner_iters, 1000),
         eta_0=something(settings.eta_0, eta_0),
         proj_eps=something(settings.proj_eps, proj_eps),
         s_floor,
@@ -363,18 +400,30 @@ function reduced_solver_settings(settings, variant)
 end
 
 """
-Resolve the complete solver settings for an objective and mode. The fixed-primal settings were
-tuned at the 1e-3 RMS cutoff. The fallback attempts vary the complete initialization or projection
-settings, with the same fixed physical trajectory and unrelaxed acceptance test.
+Choose the complete solver settings for each objective and mode. Every fixed-primal
+attempt keeps the reduced trajectory and uses the same unrelaxed residual tolerance.
 """
 function complete_solver_settings(settings, variant, mode)
-    rho_schedule = settings.rho_schedule
+    rho_schedule = mode === :fixed_primal ? [1e-6, 1e-7, 1e-8, 1e-9] : settings.rho_schedule
+    if settings.linear_solver === :constrained_lm
+        fallbacks = NamedTuple[]
+        if mode === :fixed_primal && settings.clm_retry && isnothing(settings.complete_rho_schedule)
+            # Reinitialize the slacks and multipliers at a larger ρ, keeping the same trajectory.
+            push!(fallbacks, (; rho_schedule=[1e-3, 1e-4, 1e-5, rho_schedule...], final_stage_iters=something(settings.max_inner_iters, 1000)))
+        end
+        return merge(settings, (;
+            rho_schedule=something(settings.complete_rho_schedule, rho_schedule),
+            initial_mu=settings.complete_initial_mu,
+            max_inner_iters=something(settings.max_inner_iters, is_unicycle(settings) ? 300 : 100),
+            retry_eta=Float64[],
+            fallbacks,
+        ))
+    end
     eta_0 = reduced_solver_settings(settings, variant).eta_0
     retry_eta = is_unicycle(settings) ? [1e-6, 1e-5, 1e-4] : [1e-3, 1e-4, 1e-5]
     proj_eps = 1e-8
     fallbacks = NamedTuple[]
     if mode === :fixed_primal
-        rho_schedule = [1e-6, 1e-7, 1e-8, 1e-9]
         if !is_unicycle(settings) && variant === :quadratic
             eta_0, retry_eta = 3e-5, [1e-3, 3e-4, 1e-5]
             push!(fallbacks, (; eta_0=3e-5, proj_eps=1e-3))
@@ -403,6 +452,7 @@ function complete_solver_settings(settings, variant, mode)
     end
     merge(settings, (;
         rho_schedule=something(settings.complete_rho_schedule, rho_schedule),
+        max_inner_iters=something(settings.max_inner_iters, 1000),
         eta_0=something(settings.complete_eta_0, eta_0),
         retry_eta=something(settings.retry_eta, retry_eta),
         proj_eps,
@@ -429,6 +479,20 @@ function validated_settings(overrides)
     settings.num_instances > 0 && settings.planning_horizon >= 2 || error("invalid num_instances or planning_horizon")
     all(==(:scholtes), settings.complete_formulations) ||
         error("complete_formulations must use :scholtes")
+    if !isnothing(settings.max_inner_iters)
+        settings.max_inner_iters isa Integer && settings.max_inner_iters > 0 || error("invalid max_inner_iters")
+    end
+    settings.linear_solver in (:constrained_lm, :projected_lm, :normal, :klu, :ldl) ||
+        error("invalid linear_solver")
+    if settings.linear_solver === :constrained_lm
+        if !isnothing(settings.initial_mu)
+            isfinite(settings.initial_mu) && settings.initial_mu > 0 || error("invalid initial_mu")
+        end
+        isfinite(settings.complete_initial_mu) && settings.complete_initial_mu > 0 || error("invalid complete_initial_mu")
+        isfinite(settings.min_mu) && settings.min_mu > 0 || error("invalid min_mu")
+        0 < settings.clm_min_step < 1 || error("invalid clm_min_step")
+        0 < settings.clm_c < 1 || error("invalid clm_c")
+    end
     (; rho_schedule, complete_rho_schedule, complete_eta_0) = settings
     !isempty(rho_schedule) && all(ρ -> isfinite(ρ) && ρ > 0, rho_schedule) || error("invalid rho_schedule")
     if !isnothing(complete_rho_schedule)
@@ -480,7 +544,7 @@ function build_double_integrator(variant, settings)
     println("Building the double integrator's reduced KKT system for $(variant.name), for the initial guesses...")
     flush(stdout)
     reduced_kkt = ReducedGOOP.generate_slacked_scholtes_reduced_kkt_system(problem; codegen=:fast_differentiation)
-    reduced_workspace = ReducedGOOP.NewtonStepWorkspace(reduced_kkt, settings.linear_solver) # (build_systems)
+    reduced_workspace = solver_workspace(reduced_kkt, settings)
     (; variant, dynamics, problem, flatten_parameters, reduced_kkt, reduced_workspace)
 end
 
@@ -490,10 +554,7 @@ formulation its KKT system, σ targets, fixed-primal system and variable mapping
 double integrator's systems (build_double_integrator). Prints the system sizes, and returns everything
 with the variant's results.jls metadata (sizes, construction times).
 
-Each system solved gets its ProjectedLM NewtonStepWorkspace here, made once and passed to every stage call
-(solve_reduced, solve_complete): a call without one rebuilds the normal equations of J_F J_Fᵀ, which in the
-random GOOP study cost more than all of a stage's Newton steps and allocated enough to trigger garbage
-collections inside the timed calls.
+Both LM methods reuse a NewtonStepWorkspace across stages and trials.
 """
 function build_systems(variant, builders, dynamics, settings)
     (; problem, flatten_parameters) = variant_problem(variant, dynamics, settings)
@@ -504,15 +565,15 @@ function build_systems(variant, builders, dynamics, settings)
         codegen=:fast_differentiation,
     )
     reduced_kkt = reduced_construction.value
-    reduced_workspace = ReducedGOOP.NewtonStepWorkspace(reduced_kkt, settings.linear_solver)
+    reduced_workspace = solver_workspace(reduced_kkt, settings)
     formulations = map(builders) do builder
         println("Building :$(builder.name) complete KKT system for $(variant.name) variant...")
         flush(stdout)
         complete_construction = @timed builder.build(problem)
         complete_kkt = complete_construction.value
         fixed = fixed_primal_formulation(complete_kkt)
-        workspace = ReducedGOOP.NewtonStepWorkspace(complete_kkt, settings.linear_solver)
-        fixed_workspace = ReducedGOOP.NewtonStepWorkspace(fixed.system, settings.linear_solver)
+        workspace = solver_workspace(complete_kkt, settings)
+        fixed_workspace = solver_workspace(fixed.system, settings)
         mapping = variable_mapping(reduced_kkt, complete_kkt)
         # The fixed-primal Jacobian keeps every row and drops the physical columns.
         @assert size(fixed.system.∇K_ρ!.result_buffer) ==
@@ -728,10 +789,13 @@ function run(; overrides=(;))
     for variant in variants
         systems = build_systems(variant, builders, dynamics, settings)
         reduced_settings = reduced_solver_settings(settings, variant.name)
-        reduced_solver = (; reduced_settings.rho_schedule, reduced_settings.eta_0, reduced_settings.proj_eps, reduced_settings.s_floor)
+        reduced_solver = (; solver_parameters(reduced_settings)..., reduced_settings.s_floor)
+        if settings.linear_solver === :constrained_lm
+            reduced_solver = merge(reduced_solver, (; reduced_settings.reuse_from_ρ, reduced_settings.final_stage_iters, reduced_settings.retries))
+        end
         check_settings = [complete_solver_settings(settings, variant.name, mode.name) for mode in modes]
         complete_solver = [
-            (; mode=mode.name, opts.rho_schedule, opts.eta_0, opts.retry_eta, opts.proj_eps, opts.fallbacks)
+            (; mode=mode.name, solver_parameters(opts)..., opts.retry_eta, opts.fallbacks)
             for (mode, opts) in zip(modes, check_settings)
         ]
         push!(metadata, merge(systems.metadata, (; reduced_solver, complete_solver)))
@@ -762,8 +826,6 @@ function run(; overrides=(;))
     print_final_summary(results, settings)
     (; directory, settings, instances, results, metadata, residual_statistics=residual_statistics(results, settings))
 end
-# End of Monte Carlo Intersection experiments
-
 
 # ── Sampling and solves ────────────────────────────────────────────────────────
 
@@ -905,13 +967,32 @@ end
 "The acceptance tolerances, printed before the first solve and on the report's summary page."
 tolerance_line(settings) = "Tolerances: reduced ‖K₀‖/√m ≤ $(compact(settings.tol)), complete ‖K₀‖/√m ≤ $(compact(settings.complete_tol))"
 
-reduced_solver_line(variant, opts) =
-    "Reduced :$variant | ρ = $(opts.rho_schedule) | η₀ = $(opts.eta_0) | projection ε = $(opts.proj_eps)" *
-    " | σ floor = $(get(opts, :s_floor, 1e-8))"
+"Save the parameters used by the selected LM method for each objective and check."
+function solver_parameters(opts)
+    (; linear_solver, rho_schedule, max_inner_iters) = opts
+    if linear_solver === :constrained_lm
+        return (; linear_solver, rho_schedule, max_inner_iters, opts.initial_mu, opts.min_mu, opts.clm_min_step, opts.clm_c)
+    end
+    (; linear_solver, rho_schedule, max_inner_iters, opts.eta_0, opts.proj_eps)
+end
 
-complete_solver_line(variant, opts) =
-    "Complete :$variant, :$(opts.mode) | ρ = $(opts.rho_schedule) | η₀ = $(opts.eta_0) | retry η = $(opts.retry_eta)" *
-    " | projection ε = $(get(opts, :proj_eps, 1e-8)) | $(length(get(opts, :fallbacks, ()))) fallback(s)"
+function solver_label(opts)
+    if get(opts, :linear_solver, :normal) === :constrained_lm
+        method = hasproperty(opts, :min_mu) ? "ConstrainedLM (Cholesky) | min_mu = $(opts.min_mu)" : "ConstrainedLM"
+        return "$method | initial_mu = $(opts.initial_mu) | α_min = $(opts.clm_min_step) | c = $(opts.clm_c)"
+    end
+    "ProjectedLM | η₀ = $(opts.eta_0) | projection ε = $(get(opts, :proj_eps, 1e-8))"
+end
+
+reduced_solver_line(variant, opts) =
+    "Reduced :$variant | $(solver_label(opts)) | ρ = $(opts.rho_schedule) | σ floor = $(get(opts, :s_floor, 1e-8))"
+
+function complete_solver_line(variant, opts)
+    line = "Complete :$variant, :$(opts.mode) | $(solver_label(opts)) | ρ = $(opts.rho_schedule)"
+    isempty(opts.retry_eta) || (line *= " | retry η = $(opts.retry_eta)")
+    fallbacks = get(opts, :fallbacks, ())
+    isempty(fallbacks) ? line : line * " | $(length(fallbacks)) fallback(s)"
+end
 
 "Progress bar on its own line: other output interleaves with it, so it is not redrawn in place."
 function print_progress(done, total; width=24)
@@ -949,7 +1030,7 @@ function complete_verdict(formulation, mode, result, metrics, category, settings
     "→ $name accepted after $tries at $stage: ‖K₀‖/√m = $k₀ ≤ $tol; $range; $moved"
 end
 
-"Header above each solve's ρ-stage table; `label` names the solve and the η₀ this try uses."
+"Header above the table of ρ stages for one solve."
 function print_kkt_header(label; io=stdout)
     println(io, "\n[solver exit] $label")
     println(io, "Residuals are scaled, ‖·‖/√m; K₀ min/max are its smallest and largest unscaled rows; goal errors and minimum separation in m.")
@@ -1009,37 +1090,48 @@ function print_kkt_stage(;
     flush(io)
 end
 
+solver_method(settings) = settings.linear_solver === :constrained_lm ? ReducedGOOP.ConstrainedLM() : ReducedGOOP.ProjectedLM()
+solver_backend(settings) = settings.linear_solver === :constrained_lm ? :normal : settings.linear_solver
+solver_workspace(kkt, settings) = ReducedGOOP.NewtonStepWorkspace(kkt, solver_backend(settings))
+
 """
-ProjectedLM options for one ρ stage of any solve, reduced or complete. The solve supplies ρ, the
-acceptance tolerance `tol` (an RMS) and the initial η. The projection threshold is `settings.proj_eps`,
-from reduced_solver_settings for the reduced solves and from complete_solver_settings for the complete solves.
-`record_convergence` returns the histories the stage's trace is made of (solver_history).
+Convert the RMS tolerances to Euclidean norms for one ρ stage. Constrained LM restarts
+the Kanzow rule at each stage. Projected LM uses the supplied initial η.
 """
-function solver_options(settings; ρ, tol, eta, residual_scale)
-    ReducedGOOP.LMOptions(;
+function solver_options(settings; ρ, tol, residual_scale)
+    # Allow more steps at the last ρ if the residual is still decreasing.
+    max_inner_iters = settings.max_inner_iters
+    if ρ == last(settings.rho_schedule)
+        max_inner_iters = get(settings, :final_stage_iters, max_inner_iters)
+    end
+    stage = (;
         ρ_schedule=[Float64(ρ)],
-        max_inner_iters=settings.max_inner_iters,
+        max_inner_iters,
         tol=tol * residual_scale,
-        # A stage's inner loop stops at ‖K_ρ‖/√m < min(ρ, inner_ρ_tol): coarse stages are solved
-        # more tightly than their ρ.
         tol_inner=min(ρ, settings.inner_ρ_tol) * residual_scale,
+        linear_solver=solver_backend(settings),
+        record_convergence=true,
+    )
+    if settings.linear_solver === :constrained_lm
+        return ReducedGOOP.LMOptions(; stage..., initial_μ=settings.initial_mu, min_μ=settings.min_mu,
+            c=settings.clm_c, min_step=settings.clm_min_step)
+    end
+    ReducedGOOP.LMOptions(;
+        stage...,
         proj_eps=get(settings, :proj_eps, 1e-8),
-        linear_solver=settings.linear_solver,
-        η=eta,
+        η=settings.eta_0,
         η_min=1e-8,
         η_max=1e4,
         gain_low=0.25,
         gain_high=0.75,
         η_tightening_rate=1.2,
         η_loosening_rate=3.0,
-        record_convergence=true,
     )
 end
 
 """
-One ρ stage's solver trace, from ProjectedLM's histories: (; norm_K_ρ = ‖K_ρ‖, norm_K₀ = ‖K₀‖, eta) for each
-iterate a Newton step was taken from (`eta`, that step's η), then the stage's final iterate (`eta`, the η
-a next step would start from): `newton_steps` + 1 rows.
+Record ‖K_ρ‖, ‖K₀‖ and η before each step and at the final iterate of the ρ stage
+(`newton_steps` + 1 rows). For constrained LM, η = √μ.
 """
 function solver_history(output)
     history = NamedTuple{(:norm_K_ρ, :norm_K₀, :eta),NTuple{3,Float64}}[
@@ -1050,7 +1142,7 @@ function solver_history(output)
 end
 
 """
-A ProjectedLM output under the names the study's records, results.jls and the report use: `z` the
+An LM output under the names the study's records, results.jls and the report use: `z` the
 trajectory, `w` the full iterate and `eta` the final η, with `newton_steps`, the preference slacks and the
 smallest sign-constrained coordinate of `kkt`, the system it solved.
 """
@@ -1117,13 +1209,31 @@ function validate_solution(problem, θ, z; r, k₀, rms_K_ρ, rms_K₀, sign_vio
 end
 
 function solve_reduced(reduced_kkt, problem, θ, initial_guess, settings; workspace, context, io=stdout)
+    best = solve_reduced_stages(reduced_kkt, problem, θ, initial_guess, settings; workspace, context, io)
+    # Restart from the same trajectory. Keep the lowest residual and count every attempt.
+    for (i, retry) in enumerate(get(settings, :retries, ()))
+        best.accepted && break
+        candidate = solve_reduced_stages(reduced_kkt, problem, θ, initial_guess, merge(settings, retry);
+            workspace, context="$context | CLM retry $i", io)
+        use_candidate = isfinite(candidate.validation.rms_K₀) &&
+            (!isfinite(best.validation.rms_K₀) || candidate.validation.rms_K₀ < best.validation.rms_K₀)
+        best = merge(use_candidate ? candidate : best, (;
+            stages=[best.stages; candidate.stages],
+            best_stage=use_candidate ? length(best.stages) + candidate.best_stage : best.best_stage,
+            newton_steps=best.newton_steps + candidate.newton_steps,
+            seconds=best.seconds + candidate.seconds,
+            compile_seconds=best.compile_seconds + candidate.compile_seconds,
+        ))
+    end
+    best
+end
+
+function solve_reduced_stages(reduced_kkt, problem, θ, initial_guess, settings; workspace, context, io)
     # F(z; ρ) has m rows: the stationarity and equality rows, then two per complementarity pair (its
     # slack row and its product). Settings hold RMS tolerances, so they are scaled by √m.
     m = reduced_kkt.kkt_dimension
     residual_scale = sqrt(m)
-    # λ (λ_*) and ψ (ψ_*) are unsigned, so they carry over to the next ρ stage.
-    # initialize_scholtes! re-centres the slacks, γ/ϕ and u for the new ρ, and each stage restarts η
-    # at eta_0: the same warm-ρ chain as Intersection.demo.
+    # When reinitializing the Scholtes variables, carry over λ and ψ.
     eq_cols = findall(
         v -> startswith(string(v), "λ_") || startswith(string(v), "ψ_"),
         reduced_kkt.z_symbolic,
@@ -1135,22 +1245,27 @@ function solve_reduced(reduced_kkt, problem, θ, initial_guess, settings; worksp
     stage_preference_slacks = nothing
     stages = Any[]
     best = nothing
-    print_kkt_header("$context | reduced KKT | η₀ = $(compact(settings.eta_0))"; io)
+    print_kkt_header("$context | reduced KKT | $(solver_label(settings))"; io)
     for ρ in settings.rho_schedule
-        eq = isnothing(previous_w) ? zeros(length(eq_cols)) : previous_w[eq_cols]
-        w₀ = ReducedGOOP.initialize_scholtes!(
-            zeros(reduced_kkt.variable_dimension),
-            reduced_kkt,
-            θ,
-            stage_initial_guess,
-            ρ;
-            eq_cols,
-            eq,
-            preference_slacks=stage_preference_slacks,
-            settings.s_floor,
-        )
-        options = solver_options(settings; ρ, tol=settings.tol, eta=settings.eta_0, residual_scale)
-        timed = @timed ReducedGOOP.solve(ReducedGOOP.ProjectedLM(), reduced_kkt, θ; z₀=w₀, options, workspace)
+        # At small ρ, resetting the slacks and multipliers can undo earlier residual reductions.
+        if settings.linear_solver === :constrained_lm && !isnothing(previous_w) && ρ <= settings.reuse_from_ρ
+            w₀ = previous_w
+        else
+            eq = isnothing(previous_w) ? zeros(length(eq_cols)) : previous_w[eq_cols]
+            w₀ = ReducedGOOP.initialize_scholtes!(
+                zeros(reduced_kkt.variable_dimension),
+                reduced_kkt,
+                θ,
+                stage_initial_guess,
+                ρ;
+                eq_cols,
+                eq,
+                preference_slacks=stage_preference_slacks,
+                settings.s_floor,
+            )
+        end
+        options = solver_options(settings; ρ, tol=settings.tol, residual_scale)
+        timed = @timed ReducedGOOP.solve(solver_method(settings), reduced_kkt, θ; z₀=w₀, options, workspace)
         output = study_output(timed.value, reduced_kkt)
         history = solver_history(timed.value)
         push!(
@@ -1182,8 +1297,7 @@ function solve_reduced(reduced_kkt, problem, θ, initial_guess, settings; worksp
             best = (; output, ρ, k₀, index=length(stages))
         end
     end
-    # Judge and keep the best stage, not the last: each stage restarts γ/φ, s and u, so a later
-    # stage can end worse than an earlier, converged one.
+    # Recompute both residuals at the stage with the smallest ‖K₀‖.
     (; output, ρ) = best
     reduced_kkt.K_ρ!(r, output.w; θ, ρ)
     reduced_kkt.K₀!(k₀_rows, output.w; θ)
@@ -1211,7 +1325,7 @@ function solve_reduced(reduced_kkt, problem, θ, initial_guess, settings; worksp
 end
 
 """
-Fixed-primal view of a complete KKT system, for `solve(ProjectedLM(), system, [θ; x]; z₀)`. Every
+Fixed-primal view of a complete KKT system, for `solve(method, system, [θ; x]; z₀)`. Every
 complete equation is kept; the physical columns x become parameters and the other (free) columns
 are the unknowns, so the system is rectangular (every row, the columns but the physical ones).
 Since x enters as a parameter, one compiled system serves every trial.
@@ -1290,8 +1404,8 @@ end
 
 """
 Index map used to start complete solves: `complete_y[destination] .= reduced_w[source]`.
-Maps every preference slack and each player's innermost original equality multipliers. The reduced system names these by player, level
-and index (s_1_2[3], λ_1_3[1], γ_1_3[1]; src/goop.jl), so each complete variable's counterpart is
+Maps every preference slack and each player's innermost equality multipliers. The reduced system names these by player, level
+and index (s_1_2[3], λ_1_3[1]; src/goop.jl), so each complete variable's counterpart is
 looked up by that name. Outer-level multipliers belong to different rows in the two systems (ψ/ϕ in
 reduced, inherited lower-level KKT rows in complete). See complete_initialization for their starts.
 """
@@ -1355,9 +1469,6 @@ function solve_complete(
     (; complete_kkt) = formulation
     # :warmstart solves the whole complete system. :fixed_primal solves the fixed-primal system,
     # whose unknowns are the free columns and whose parameters are [θ; x], so x cannot move.
-    # Note: until 2026-10-22 :fixed_primal used NonlinearSolve's BoundedTrustRegion. On these
-    # rank-deficient systems it stopped far from a stationary point (projected gradient ≫ 0) after
-    # 1000+ steps, while Scholtes on the fixed-primal system met the tolerance in under 100.
     fixed_mode = mode.name === :fixed_primal
     system = fixed_mode ? formulation.fixed.system : complete_kkt
     workspace = fixed_mode ? formulation.fixed_workspace : formulation.workspace
@@ -1365,13 +1476,13 @@ function solve_complete(
     unknowns = fixed_mode ? formulation.fixed.free : Colon()
     residual_scale = sqrt(complete_kkt.kkt_dimension)
     attempts = Any[]
-    # Damping retries reuse the first complete initialization. A fallback can also change
-    # the starting ρ or slack floor, so it initializes the complete variables again.
-    damping_attempts = [(; eta_0=eta) for eta in [settings.eta_0; retry_values]]
+    # Projected LM can retry with a different η₀ from the same initial point.
+    # Changing the starting ρ or slack floor requires a new initialization.
+    damping_attempts = settings.linear_solver === :constrained_lm ? [(;)] :
+        [(; eta_0=eta) for eta in [settings.eta_0; retry_values]]
     fallback_attempts = isnothing(reduced_output) ? () : get(settings, :fallbacks, ())
     for (attempt, overrides) in enumerate([damping_attempts; collect(fallback_attempts)])
         attempt_settings = merge(settings, overrides)
-        eta = attempt_settings.eta_0
         attempt_initial = attempt <= length(damping_attempts) ? initial :
             complete_initialization(formulation, reduced_output, θ, attempt_settings)
         y = copy(attempt_initial)
@@ -1381,13 +1492,13 @@ function solve_complete(
             attempt == 1 ? "first try" :
             attempt == 2 ? "retry (first try rejected)" : "retry $(attempt - 1) (earlier tries rejected)"
         print_kkt_header(
-            "$context | complete :$(formulation.name), :$(mode.name) mode | $try_label: η₀ = $(compact(eta))";
+            "$context | complete :$(formulation.name), :$(mode.name) mode | $try_label: $(solver_label(attempt_settings))";
             io,
         )
         for ρ in attempt_settings.rho_schedule
             stage_initial = copy(y)
-            options = solver_options(attempt_settings; ρ, tol=settings.complete_tol, eta, residual_scale)
-            timed = @timed ReducedGOOP.solve(ReducedGOOP.ProjectedLM(), system, parameters; z₀=y[unknowns], options, workspace)
+            options = solver_options(attempt_settings; ρ, tol=settings.complete_tol, residual_scale)
+            timed = @timed ReducedGOOP.solve(solver_method(attempt_settings), system, parameters; z₀=y[unknowns], options, workspace)
             output = study_output(timed.value, system)
             history = solver_history(timed.value)
             y[unknowns] .= output.w
@@ -1441,8 +1552,8 @@ function solve_complete(
             attempts,
             (;
                 attempt,
-                eta,
-                proj_eps=get(attempt_settings, :proj_eps, 1e-8),
+                solver_parameters(attempt_settings)...,
+                eta=first(first(stages).history).eta,
                 positive_floor=attempt_settings.positive_floor,
                 initial=copy(attempt_initial),
                 stages,
@@ -1454,8 +1565,7 @@ function solve_complete(
         )
         accepted && break
     end
-    # Keep the best try, as a ρ chain keeps its best stage: a retry restarts from `initial` and can
-    # end worse than an earlier try. An accepted try is the last and has the lowest ‖K₀‖.
+    # Among the attempted solves, retain the one with the smallest unrelaxed residual.
     best_attempt = argmin([isfinite(a.validation.rms_K₀) ? a.validation.rms_K₀ : Inf for a in attempts])
     final = attempts[best_attempt]
     mode.name === :fixed_primal && @assert final.solution[complete_kkt.primal_dims] == physical
@@ -1854,8 +1964,8 @@ function trial_page(data, row; trajectory_only=false)
             # Both plots have the same entries, so one legend under the pair serves both.
             column == 1 && legend_under!(residuals[2, 1:2], axis)
             field === :norm_K_ρ || continue
-            # Relaxed residual only: mark where each reduced ρ stage starts, and its ρ. R jumps up there
-            # because each stage re-initializes γ/φ, s and u. The x limits are frozen so the labels can
+            # Mark the start of each reduced ρ stage. Reinitializing the slacks and multipliers
+            # can increase the relaxed residual. The x limits are frozen so the labels can
             # sit at a fixed height, in relative coordinates, on the log-scaled y axis.
             starts = cumsum([1; [length(s.history) for s in row.reduced.stages[1:(end-1)]]]) .- 0.5
             CM.reset_limits!(axis)
@@ -1989,8 +2099,6 @@ function trial_page(data, row; trajectory_only=false)
     end
     for (column, trajectory) in enumerate(trajectories)
         (; name, physical, status, k₀, linestyle) = trajectory
-        # Only the solver status: ProjectedLM reports :solved exactly when K₀ meets the tolerance that
-        # acceptance uses, so an accepted flag would repeat it (the verdict lines still state it).
         ax = CM.Axis(
             maps[1, column];
             title=trajectory_only ? (length(trajectories) == 1 ? "Trajectory" : name) : "$name | $status",
@@ -2230,14 +2338,15 @@ function summary_page(data, directory)
     paragraph!(
         "Both systems use identical physical ordering: player, time knot, $(is_unicycle(settings) ? "[px, py, v, ψ, a, ω]" : "[px, py, vx, vy, ax, ay]"). Preference slacks map by player/source preference/component, not flat index order. The innermost original equality multipliers map by player and row. The complete Scholtes initializer uses the first ρ and initializes the inequality pairs from the innermost level outward. Full source/destination index maps and labels are saved in results.jls.",
     )
+    lm_method = get(settings, :linear_solver, :normal) === :constrained_lm ? "ConstrainedLM" : "ProjectedLM"
     paragraph!(
-        "Both Scholtes systems use ProjectedLM. Each ρ stage's inner loop stops once its scaled relaxed residual drops below min(ρ, $(settings.inner_ρ_tol)), at max_inner_iters, or on a line-search stall, unless the unrelaxed residual reaches its tolerance first. :fixed_primal recovery solves the complete system with the physical trajectory as a parameter, so only the remaining columns move; nonnegative coordinates stay inside the sign box. All complete rows remain after fixing physical columns.",
+        "Both Scholtes systems use $lm_method. Each ρ stage stops when the scaled relaxed residual falls below min(ρ, $(settings.inner_ρ_tol)), the unrelaxed residual reaches its tolerance, the iteration limit is reached, or the line search stalls. In :fixed_primal mode, the reduced trajectory is a parameter. The solver adjusts only the remaining variables and retains every complete KKT equation.",
     )
     paragraph!(
         "Residual curves show the scaled relaxed and unrelaxed residuals on logarithmic axes, concatenated across stages, against solver-trace samples (solver iterates). Reduced curves include all sampled trials; complete curves include all attempted checks, using each check's kept (best) try. Histograms use accepted pairs only. Curves use available samples only: no padding after a run ends, and a gap where a sample is not finite. On the aggregate page, lines are geometric means and bands are mean +/- one sample standard deviation in log10 residual, drawn at indices with at least two contributors. Stage endpoints and raw histories are in results.jls. Each trial page shows that trial's own curves (the relaxed-residual plot marks where each reduced ρ stage starts), its reduced and :warmstart complete trajectories, vehicle separation and speed in one aligned row, and its remaining $(is_unicycle(settings) ? "heading, acceleration a and sideways acceleration v·ω" : "velocity and acceleration") profiles below, overlaid (solid: reduced; dashed: complete), including failed returned iterates with explicit status labels.",
     )
     paragraph!(
-        "A solve is accepted iff its scaled residual is at most $(settings.tol) (reduced) or $(settings.complete_tol) (complete); the solver's exit status is not required. A ρ chain runs all its stages and is judged at the stage with the lowest scaled residual, and a complete check keeps its best try. Damping retries reuse the complete initialization. Fallbacks can change the initialization or projection at the same fixed trajectory. The full residual includes stationarity, equality, complementarity, and auxiliary-slack equations, including the reduced trajectory's finite physical residual. The scaled relaxed residual, largest residual entry, multiplier signs and original physical feasibility are recorded as diagnostics only. Failures do not prove incompatibility.",
+        "A solve is accepted if and only if its scaled unrelaxed residual is at most $(settings.tol) (reduced) or $(settings.complete_tol) (complete), regardless of the solver's exit status. Each ρ chain retains the stage with the smallest scaled unrelaxed residual. If there are multiple complete attempts, the same rule selects the best attempt. The full residual includes stationarity, equality, complementarity, and auxiliary-slack equations, including the reduced trajectory's finite physical residual. The scaled relaxed residual, largest residual entry, multiplier signs and original physical feasibility are recorded as diagnostics only. Failures do not prove incompatibility.",
     )
     paragraph!(
         ":warmstart complete times are refinement costs. Construction and independent warm-ups are excluded. Reported solve seconds subtract Julia's measured compilation and recompilation time from wall time (clamped at zero); wall and compilation seconds are saved separately, and nonzero measured compilation is flagged below. Both starts and every attempt/stage are saved. No warm-up or previous-trial solution seeds measured trials.",
