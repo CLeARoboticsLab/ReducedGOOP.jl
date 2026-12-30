@@ -242,7 +242,7 @@ default_settings() = (;
     clm_c=0.01,                                 # Armijo decrease for constrained LM
     eta_0=1e-4,                                  # initial damping for ProjectedLM and PDIP
     epsilon_0=1e-10,                             # ε₀, the success tolerance on the unperturbed ‖K₀‖₂
-    fig3_rho=1e-13,                              # comparing primal distances
+    fig3_rho=1e-13,                              # stage for the separate fixed-ρ distance in solves.csv
     # Start of the legacy reduced system (5.2). Both Scholtes systems use initialize_scholtes!.
     positive_seed=1.0,                           # nonnegative variables
     positive_floor=1e-10,                        # floor for every nonnegative variable
@@ -541,8 +541,8 @@ function check_complete_kkt(record, systems, instance, settings)
 end
 
 """
-Fig 3's ‖z_complete − z_reduced‖₂: the two iterates at the end of the stage ρ = `fig3_rho`, so both are at
-the same ρ (your call, 2026-10-30). `nothing` unless both solves were accepted.
+Distance between primal iterates at the end of the stage ρ = `fig3_rho`, or `nothing` unless both solves
+were accepted. Figure 3 uses the distance between the final accepted solutions.
 """
 function fig3_distance(reduced, complete, systems, settings)
     reduced.accepted && complete.accepted || return nothing
@@ -1111,8 +1111,8 @@ The run's CSV files, read by experiments/RandomGOOP_plotting.py:
   solves.csv    one row per solve (system reduced, formulation scholtes or interior_point, the (5.2);
                 complete, scholtes_complete): accepted, solve time (the setup and every stage, no compilation),
                 the setup's part of it (solve_setup), Newton steps, ‖K₀‖₂ of the judged iterate, the
-                distance to the trial's reduced z, and Fig 3's distance between the two iterates at the end
-                of the stage ρ = fig3_rho (distance_fig3)
+                distance between the final accepted primal solutions (distance, Fig 3), and the distance
+                between the primal iterates at the end of the stage ρ = fig3_rho (distance_fig3)
   stages.csv    one row per ρ stage of every solve: Newton steps, solve time (no compilation, and with
                 exclude_gc_time no garbage collection), compile time, the garbage-collection time inside
                 the call, status, and ‖K_ρ‖₂, ‖K₀‖₂ at the stage's last iterate

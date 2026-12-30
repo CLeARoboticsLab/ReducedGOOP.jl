@@ -3,23 +3,23 @@ Figures and tables for the manuscript's §6 from one MonteCarlo_RandomGOOP run d
 
 Reads the CSV files that MonteCarlo_RandomGOOP.export_csv writes (settings, sizes, setup, solves, stages)
 and writes into <run_dir>/figures/, with <pair> the run's reduced and complete systems:
-interior_point_perturbed (the reduced (5.2) and the complete :perturbed system, the manuscript's pair) or
+interior_point_perturbed (the reduced (5.2) and the complete :perturbed system) or
 scholtes_perturbed (the reduced Scholtes system in its place), or
-scholtes_scholtes_complete for the paired Scholtes run. The copies under the manuscript's names
+scholtes_scholtes_complete for the paired Scholtes run used in the manuscript. The copies under the manuscript's names
 (table2.tex, table3.tex, timing_per_rho.pdf) are written for the manuscript's pair only:
-  timing_per_rho_<pair>.{png,pdf}      manuscript Fig 2: Newton steps (top row) and solve seconds (bottom
-                                       row) per ρ stage, mean ± std after the 2.5 % trimming, one column per class,
-  solution_equivalence_count.pdf      combined histograms of log10 ‖z_complete − z_reduced‖₂ for the manuscript's pair
+  timing_per_rho_<pair>.{png,pdf}      LM steps (top) and solve time in seconds (bottom) per ρ stage.
+                                       Both rows use logarithmic y axes. Solid lines show the median, bands
+                                       the interquartile range and dashed lines the 95th percentile.
+  solution_equivalence_count.pdf      histograms of log10 ‖z_complete − z_reduced‖₂ for the final accepted solutions
   table2_<pair>.tex, table2.tex        Table 2 (tab:kkt-compare-levels) in the manuscript's layout
   table3_setup_<pair>.tex, table3.tex  Table 3 (tab:setup-time)
-  timing_per_rho.pdf
-                                       copy of Fig 2 under the manuscript's file name (MANUSCRIPT_FIGURES)
+  timing_per_rho.pdf                  copy of the per-stage figure under the manuscript's file name
   timing_table.tex, timing_table.md    build, compile and solve time of each system, per class and K
 
 With --local-convergence, <run_dir> is a RandomGOOP_local_convergence run (traces.csv, starts.csv and run_info.txt). The
 script writes into <run_dir>/figures/:
   local_convergence_<mode>.{png,pdf}   manuscript Fig 4: ‖K_ρ‖₂ of the runs from the starts around y*_ρ, at
-                                       ρ = 1.0 and 0.1, one row per class, against the Newton step from the
+                                       ρ = 1.0 and 0.1, one row per class, against the number of LM steps from the
                                        start (every run averaged at every step, a converged run held at its last residual), with the quadratic
                                        reference starting just before the mean log residual falls below −5; one figure per
                                        sampling mode. The primal_only figure adds a note (one_step_note) when
@@ -55,7 +55,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib.lines import Line2D  # noqa: E402
-from matplotlib.ticker import MaxNLocator  # noqa: E402
+from matplotlib.ticker import LogLocator, MaxNLocator, NullLocator, StrMethodFormatter  # noqa: E402
 import numpy as np  # noqa: E402
 
 # Colors sampled from manuscript/trace.png and manuscript/exp4_kkt_equiv.pdf. Blue/crimson: OKLab ΔE×100
@@ -351,7 +351,7 @@ def local_step_axis(ax, class_name, K, system, rho, longest):
 
 
 def local_curves(rows, mode, class_name, system, rho):
-    """log10 ‖K_ρ‖₂ at every Newton step from the start, one array per accepted run."""
+    """log10 ‖K_ρ‖₂ at the initial point and after each LM step, one array per accepted run."""
     by_start = defaultdict(list)
     for r in rows:
         if r["mode"] != mode or r["class"] != class_name or r["system"] != system:
@@ -558,7 +558,7 @@ def write_local_convergence(run_dir, manuscript_mode):
                 K = levels[class_name]
                 axes[row][0].set_ylabel(f"{'Quadratic' if class_name == 'quadratic' else 'Nonquadratic'}, $K = {K}$\n" + r"$\log_{10}$ residual")
             axes[0][0].yaxis.set_major_locator(MaxNLocator(nbins=4, integer=True))
-            xlabel = fig.supxlabel("Newton steps from the start", fontsize=7.5)
+            xlabel = fig.supxlabel("LM steps from the start", fontsize=7.5)
             handles = {}
             for ax in axes.flat:
                 for handle, label in zip(*ax.get_legend_handles_labels()):
@@ -585,16 +585,15 @@ def write_local_convergence(run_dir, manuscript_mode):
 
 
 def distances(run, class_name, K, formulation):
-    """log10 ‖z_complete − z_reduced‖₂ of the accepted pairs: distance_fig3, the two iterates at the end of the
-    same ρ stage (settings fig3_rho)."""
+    """Log10 distances between the final primal solutions. The exporter fills distance only when both solves are accepted."""
     values = [
-        number(r["distance_fig3"])
+        number(r["distance"])
         for r in run["solves"]
         if r["class"] == class_name
         and (K is None or int(r["K"]) == K)
         and r["system"] == "complete"
         and r["formulation"] == formulation
-        and r.get("distance_fig3", "") != ""
+        and r.get("distance", "") != ""
     ]
     return np.log10(np.maximum(np.array([v for v in values if np.isfinite(v)]), 1e-300))
 
@@ -708,7 +707,7 @@ def write_timing_tables(run, out_dir):
 
 
 def stage_profile(run, class_name, K, system, *, min_rho=None):
-    """Seconds and Newton steps per ρ stage, one value per accepted solve. The stages a solve runs after its
+    """Seconds and LM steps per ρ stage, one value per accepted solve. The stages a solve runs after its
     ‖K₀‖ < epsilon_0 stop take no step and are left out. min_rho limits the stages shown."""
     accepted = {
         int(r["trial"])
@@ -746,8 +745,7 @@ def rho_label(rho):
 
 
 def write_timing_per_rho(run, reduced, formulation, fig_levels, out_dir):
-    # Drawn at the printed width like Fig 4: Newton steps (top row) and seconds (bottom row), one column per
-    # class, each row on one y axis; mean ± std curves in Fig 4's style (your calls, 2026-11-01).
+    """Compare the two KKT systems at each ρ, with one column per objective class."""
     classes = [c for c in CLASS_ORDER if fig_levels.get(c) in levels_run(run, c)]
     if not classes:
         return []
@@ -776,28 +774,36 @@ def write_timing_per_rho(run, reduced, formulation, fig_levels, out_dir):
                     is_reduced = system.startswith("reduced")
                     color = REDUCED_COLOR if is_reduced else COMPLETE_COLOR
                     x = [positions[r] for r in rhos]
-                    # Mean ± std after Table 2's trimming; on the log axis, a nonpositive lower edge is clipped.
-                    values = [trimmed(v) for v in (steps if row == 0 else seconds)]
-                    mean, std = np.array([np.mean(v) for v in values]), np.array([np.std(v) for v in values])
-                    ax.fill_between(x, mean - std, mean + std, color=color, alpha=0.25, linewidth=0.4, edgecolor=color)
-                    ax.plot(x, mean, color=color, linewidth=1.1, marker="o", markersize=2.2, label="Reduced KKT" if is_reduced else "Complete KKT")
+                    # Compute each stage's percentiles from accepted solves without Table 2's 2.5% trimming.
+                    values = steps if row == 0 else seconds
+                    q25, median, q75, p95 = np.array([np.percentile(v, [25, 50, 75, 95]) for v in values]).T
+                    ax.fill_between(x, q25, q75, color=color, alpha=0.25, linewidth=0.4)
+                    ax.plot(x, p95, color=color, linewidth=0.95, linestyle="--")
+                    # A smaller filled marker fits inside the open marker when the medians coincide.
+                    ax.plot(
+                        x, median, color=color, linewidth=1.1, marker="o", zorder=3,
+                        markersize=3.45 if is_reduced else 2.3, markerfacecolor="white" if is_reduced else color,
+                        markeredgewidth=0.8 if is_reduced else 0.4, label="Reduced KKT" if is_reduced else "Complete KKT",
+                    )
                 # Every ρ gets a tick, every fourth a label, so the 10⁻ᵏ labels don't collide.
                 ax.set_xticks(list(positions.values()), [rho_label(r) if i % 4 == 0 else "" for (i, r) in enumerate(positions)])
-                ax.set_yscale("linear" if row == 0 else "log")
+                ax.set_yscale("log")
                 if row == 0:
-                    ax.yaxis.set_major_locator(MaxNLocator(nbins=5, integer=True))
+                    ax.yaxis.set_major_locator(LogLocator(subs=(1, 2, 5)))
+                    ax.yaxis.set_major_formatter(StrMethodFormatter("{x:g}"))
+                    ax.yaxis.set_minor_locator(NullLocator())
                 ax.grid(True, color="#b0b0b0", linewidth=0.4, alpha=0.6)
             axes[0][col].set_title(f"{'Quadratic' if class_name == 'quadratic' else 'Nonquadratic'}, $K = {fig_levels[class_name]}$")
-        axes[0][0].set_ylabel("Newton steps per stage")
+        axes[0][0].set_ylabel("LM steps per stage")
         axes[1][0].set_ylabel("Solve time per stage (s)")
-        # The rows' tick labels differ in width (8 against 10⁻²); align the two labels on one vertical line.
         fig.align_ylabels(axes[:, 0])
         fig.supxlabel(r"$\rho$ stage", fontsize=7.5)
         handles = {}
         for ax in axes.flat:
             for handle, label in zip(*ax.get_legend_handles_labels()):
                 handles.setdefault(label, handle)
-        order = [label for label in ("Reduced KKT", "Complete KKT") if label in handles]
+        handles["95th percentile"] = Line2D([], [], color=INK, linewidth=0.95, linestyle="--")
+        order = [label for label in ("Reduced KKT", "Complete KKT", "95th percentile") if label in handles]
         fig.legend([handles[label] for label in order], order, loc="outside upper center", ncol=len(order), frameon=False)
         paths = [out_dir / f"timing_per_rho_{SHORT[reduced]}_{formulation}.{ext}" for ext in ("png", "pdf")]
         for path in paths:
