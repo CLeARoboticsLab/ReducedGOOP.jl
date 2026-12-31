@@ -1149,6 +1149,41 @@ function initialize_scholtes!(
 end
 
 """
+    warm_start(kkt, θ, previous, ρ; x = previous.x, s_floor = 1e-8) -> z₀
+
+A start for the Scholtes system `kkt` at new parameters θ and the first stage ρ > 0 of the next solve, from
+`previous`, a result of `solve` on the same `kkt`. `x` is the primal start, for example the previous plan shifted
+by one time step.
+
+λ, ψ and the preference slacks are kept from `previous`, at their old positions even when `x` is shifted; a
+preference slack is raised where `x` needs a larger one. The other multipliers and slacks are rebuilt from `x` by
+`initialize_scholtes!`.
+
+    z₀ = warm_start(kkt, θ, plan, 1e-7)
+    plan = solve(ConstrainedLM(), kkt, θ; z₀, workspace, options = LMOptions(; ρ_schedule = [1e-7, 1e-8, 1e-9]))
+"""
+function warm_start(kkt::GOOPKKTSystem, θ, previous, ρ; x = previous.x, s_floor = 1e-8)
+    length(previous.z) == kkt.variable_dimension || throw(
+        ArgumentError("previous.z has length $(length(previous.z)), expected $(kkt.variable_dimension): it solves another system"),
+    )
+    length(x) == length(kkt.primal_dims) ||
+        throw(ArgumentError("x has length $(length(x)), expected $(length(kkt.primal_dims))"))
+    0 < ρ < Inf || throw(ArgumentError("ρ must be finite and positive, got $ρ"))
+    eq_cols = kkt.all_equality_stationarity_dual_dims
+    initialize_scholtes!(
+        zeros(kkt.variable_dimension),
+        kkt,
+        θ,
+        x,
+        ρ;
+        eq_cols,
+        eq = previous.z[eq_cols],
+        preference_slacks = previous.z[kkt.preference_slack_dims],
+        s_floor,
+    )
+end
+
+"""
 Construct the complete KKT system corresponding to a ParametricGOOP, equations (2.12)–(2.17)
 of manuscript/main.pdf: each level keeps the KKT conditions of every level below it, with
 their multipliers. Every player needs at least two levels. As in the manuscript, the

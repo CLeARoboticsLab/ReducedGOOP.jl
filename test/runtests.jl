@@ -1230,6 +1230,52 @@ end
         @test warm.newton_steps <= 14
         @test isapprox(warm.x, expected; atol = 1e-6)
     end
+
+    @testset "warm_start follows a moving θ in one workspace, in fewer steps than a cold start" begin
+        # The innermost levels fix x₁ = θ₁ + x₃/4 and x₃ = θ₂ + x₁/4, and player 1's equality x₂ = 2x₁; its middle
+        # level then needs the preference slack max(0, θ₁ − x₁).
+        game = RG.ParametricGOOP(BlockArray(zeros(3), [2, 1]), BlockArray(zeros(2), [1, 1]);
+            preferences = [Function[(x, t) -> x[1]^2 + x[2]^2, (x, t) -> [x[1] - t[1]], (x, t) -> (x[1] - (t[1] + x[3] / 4))^2],
+                           Function[(x, t) -> x[3]^2, (x, t) -> (x[3] - (t[2] + x[1] / 4))^2]],
+            is_prioritized_constraint = [[false, true, false], [false, false]],
+            equality_constraints = [(x, t) -> [x[2] - 2x[1]], nothing],
+            inequality_constraints = [(x, t) -> [x[1] + 2], (x, t) -> [x[3] + 2]])
+        answer(θ) = [θ[1] + θ[2] / 4, 2θ[1] + θ[2] / 2, θ[2] + θ[1] / 4] .* 16 / 15
+        k = RG.generate_slacked_scholtes_reduced_kkt_system(game)
+        cold_options = RG.LMOptions(; ρ_schedule = 10.0 .^ (-1:-1:-9))
+        warm_options = RG.LMOptions(; ρ_schedule = 10.0 .^ (-7:-1:-9))
+        for solver in (RG.ConstrainedLM(), RG.ProjectedLM())
+            workspace = RG.NewtonStepWorkspace(k, :normal)
+            cold(θ) = RG.solve(solver, k, θ; z₀ = scholtes_start(k, zeros(3), 0.1; θ), options = cold_options, workspace)
+            previous = cold([1.0, -1.0])
+            @test previous.status === :solved
+            @test previous.x ≈ answer([1.0, -1.0]) atol = 1e-6
+            for j in 1:5
+                θ = [1 + 0.05j, -1 + 0.03j]
+                shifted = previous.x .+ 0.1 # needs less slack than `previous` has, so its slack stays
+                old = copy(previous.z)
+                z₀ = RG.warm_start(k, θ, previous, 1e-7; x = shifted)
+                kept = [k.all_equality_stationarity_dual_dims; k.preference_slack_dims]
+                @test z₀[k.primal_dims] == shifted
+                @test z₀[kept] == old[kept]
+                warm = RG.solve(solver, k, θ; z₀, options = warm_options, workspace)
+                @test previous.z == old
+                @test warm.status === :solved
+                @test warm.x ≈ answer(θ) atol = 1e-6
+                @test only(warm.z[k.preference_slack_dims]) ≈ θ[1] - answer(θ)[1] atol = 1e-4
+                reference = cold(θ)
+                @test reference.status === :solved
+                @test reference.x ≈ warm.x atol = 1e-6
+                @test warm.newton_steps < reference.newton_steps
+                previous = warm
+            end
+        end
+        θ = [1.0, -1.0]
+        previous = RG.solve(RG.ConstrainedLM(), k, θ; z₀ = scholtes_start(k, zeros(3), 0.1; θ))
+        @test_throws ArgumentError RG.warm_start(scholtes_kkt(prob_D), θ0, previous, 1e-7; x = prob_D.z0)
+        @test_throws ArgumentError RG.warm_start(k, θ, previous, 1e-7; x = [0.5])
+        @test_throws ArgumentError RG.warm_start(k, θ, previous, 0.0)
+    end
 end
 
 @testset "3. Solutions: each system, solved by its solver, reaches the right answer" begin
