@@ -1,6 +1,7 @@
 # The parts of one solve and of its record, shared by the studies and the intersection demo.
 
 using BlockArrays: BlockArray
+using LinearAlgebra: norm
 using ReducedGOOP: ReducedGOOP
 
 "The ReducedGOOP method named `solver`: :constrained_lm, :projected_lm or :pdip."
@@ -78,6 +79,15 @@ function validate_solution(problem, θ, z; r, k₀, rms_K_ρ, rms_K₀, sign_vio
         primal=(; equality_max, inequality_violation=max(0.0, -feasibility.worst)),
         accepted=rms_K₀ <= tol,
     )
+end
+
+"""
+‖z − reference‖₂, `absolute` and `relative` to ‖reference‖₂ (at least `min_norm`), and `max_abs`, the largest
+component of the difference.
+"""
+function solution_distance(reference, z; min_norm)
+    δ = z - reference
+    (; absolute=norm(δ), relative=norm(δ)/max(norm(reference), min_norm), max_abs=maximum(abs, δ))
 end
 
 function solver_stop_reason(output, options; scale = 1.0)

@@ -519,7 +519,7 @@ function check_complete_kkt(record, systems, instance, settings)
             compile_seconds=0.0,
         )
     end
-    metrics = solution_distance(reduced.physical, complete.physical)
+    metrics = solution_distance(reduced.physical, complete.physical; min_norm=1e-12)
     # :numerical_failure   complete solve not accepted (no conclusion either way)
     # :reduced_rejected    complete accepted, but there is no accepted reduced solution to compare
     # :same_solution       both accepted; ‖z_complete − z_reduced‖₂ <= same_solution_tol
@@ -961,12 +961,6 @@ function solve_system(formulation, problem, θ, initial_guess, settings; context
 end
 
 # ── Metrics, saved results and final summary ───────────────────────────────────
-
-"‖z_complete − z_reduced‖₂, absolute (Fig 3) and relative to ‖z_reduced‖₂, and the largest entry of the difference."
-function solution_distance(reduced, complete)
-    δ = complete - reduced
-    (; absolute=norm(δ), relative=norm(δ)/max(norm(reduced), 1e-12), max_abs=maximum(abs, δ))
-end
 
 """
 One-line outcome of a solve, printed under its stage table: accepted iff ‖K₀‖₂ <= epsilon_0 at its best

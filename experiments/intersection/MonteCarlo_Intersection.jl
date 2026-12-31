@@ -1494,17 +1494,10 @@ function trajectory_metrics(reduced, complete, settings)
     # are [a, ω], so "velocity" and "control" mix units (UNICYCLE_METRICS_NOTE).
     groups = ((:position, 1:2), (:velocity, 3:4), (:control, 5:6))
     errors = map(groups) do (name, rows)
-        reference = vec(reduced_columns[rows, :])
-        δ = vec(complete_columns[rows, :])-reference
-        scale = getproperty(settings.error_scales, name)
-        (;
-            name,
-            absolute=norm(δ),
-            relative=norm(δ)/max(norm(reference), 1e-12scale*sqrt(length(δ))),
-            rms=norm(δ)/sqrt(length(δ)),
-            max_abs=maximum(abs, δ),
-            scaled=δ/scale,
-        )
+        reference, values = vec(reduced_columns[rows, :]), vec(complete_columns[rows, :])
+        scale, size_root = getproperty(settings.error_scales, name), sqrt(length(values))
+        (; absolute, relative, max_abs) = solution_distance(reference, values; min_norm=1e-12scale*size_root)
+        (; name, absolute, relative, rms=absolute/size_root, max_abs, scaled=(values-reference)/scale)
     end
     δ = reduce(vcat, (g.scaled for g in errors))
     reference = reduce(
