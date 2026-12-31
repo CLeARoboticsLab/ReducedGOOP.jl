@@ -1,7 +1,7 @@
 # ReducedGOOP.jl
 
-[!\[CI\](https://github.com/CLeARoboticsLab/ReducedGOOP.jl/actions/workflows/test.yml/badge.svg)](https://github.com/CLeARoboticsLab/ReducedGOOP.jl/actions/workflows/test.yml)
-[!\[License\](https://img.shields.io/badge/license-BSD--3--Clause-blue)](LICENSE)
+[![CI](https://github.com/CLeARoboticsLab/ReducedGOOP.jl/actions/workflows/test.yml/badge.svg)](https://github.com/CLeARoboticsLab/ReducedGOOP.jl/actions/workflows/test.yml)
+[![License](https://img.shields.io/badge/license-BSD--3--Clause-blue)](LICENSE)
 
 This package solves games of ordered preference (GOOPs), in which each player has a hierarchy of objectives and constraints instead of a single cost. It derives the KKT conditions of the game symbolically, in a reduced form whose size grows polynomially with the number of preference levels, and solves them with interior-point and Levenberg–Marquardt methods. The game may depend on a vector of parameters, so it can be built once and solved again whenever the parameters change.
 
@@ -21,7 +21,7 @@ A GOOP can be solved through the KKT conditions of its nested problems, but writ
 
 `ReducedGOOP` needs Julia 1.13 or later. Install it together with `BlockArrays`, which splits the variables and parameters by player:
 
-```javascript
+```julia
 import Pkg
 Pkg.add(url = "https://github.com/CLeARoboticsLab/ReducedGOOP.jl")
 Pkg.add("BlockArrays")
@@ -31,7 +31,7 @@ Pkg.add("BlockArrays")
 
 Suppose we have two players, each choosing one number. Player 1 wants x₁ to match θ₁ + x₂/4 above all, and prefers a small x₁ otherwise. Player 2 does the same with the roles swapped:
 
-```javascript
+```math
 \begin{aligned}
 \text{player 1:} \quad & \text{first } \min_{x_1} \left(x_1 - \theta_1 - x_2/4\right)^2, \quad \text{then } \min_{x_1} x_1^2, \quad \text{s.t. } x_1 + 2 \ge 0 \\
 \text{player 2:} \quad & \text{first } \min_{x_2} \left(x_2 - \theta_2 - x_1/4\right)^2, \quad \text{then } \min_{x_2} x_2^2, \quad \text{s.t. } x_2 + 2 \ge 0
@@ -40,11 +40,8 @@ Suppose we have two players, each choosing one number. Player 1 wants x₁ to ma
 
 The first preference of each player leaves no freedom for the second, so the solution at θ = (1, −1) is x = (0.8, −0.8). We can encode this game and solve it as follows. Note that `preferences` lists each player's preferences from the *least* to the *most* important.
 
-```html
 <!-- example:start -->
-```
-
-```javascript
+```julia
 using BlockArrays: BlockArray
 using ReducedGOOP
 
@@ -77,14 +74,11 @@ second_solve = solve(ConstrainedLM(), kkt, θ_next; z₀, workspace, options = L
 println(first_solve.status, " ", round.(first_solve.x; digits = 4))
 println(second_solve.status, " ", round.(second_solve.x; digits = 4))
 ```
-
-```html
 <!-- example:end -->
-```
 
 This prints
 
-```javascript
+```
 solved [0.8, -0.8]
 solved [1.0133, -0.7467]
 ```
@@ -106,7 +100,7 @@ For a better sense of the problems this package was built for, check out the int
 
 To run it, clone this repository and start Julia in its root folder:
 
-```javascript
+```julia
 import Pkg
 Pkg.activate("experiments")
 Pkg.instantiate()
@@ -134,7 +128,7 @@ The `experiments` folder also contains a two-arm robot carrying a pot past a chi
 
 ## Citation
 
-```javascript
+```bibtex
 @article{lee2026breaking,
     title={Breaking Exponential Complexity in Games of Ordered Preference: A Tractable Reformulation},
     author={Dong Ho Lee and Jingqi Li and Lasse Peters and Georgios Bakirtzis and David Fridovich-Keil},
