@@ -58,3 +58,10 @@ end
 
 "The smallest and largest unscaled K₀ rows of a validated iterate, for the verdicts."
 k₀_range(validation) = "K₀ rows from $(compact(validation.min_K₀)) to $(compact(validation.max_K₀))"
+
+"Progress bar on its own line, counting `unit`: other output interleaves with it, so it is not redrawn in place."
+function print_progress(done, total, unit; width=24)
+    filled = floor(Int, width * done / total)
+    println("[", repeat("=", filled), repeat(" ", width - filled), "] $done/$total $unit")
+    flush(stdout)
+end

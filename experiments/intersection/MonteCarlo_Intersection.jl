@@ -798,10 +798,10 @@ function run(; overrides=(;))
                 push!(record.checks, check_complete_kkt(record, systems, formulation, mode, complete_settings))
                 done += 1
                 # One bar line per complete check that ran; skipped checks advance it once, below.
-                record.reduced.accepted && print_progress(done, total)
+                record.reduced.accepted && print_progress(done, total, "checks")
                 save()
             end
-            record.reduced.accepted || print_progress(done, total)
+            record.reduced.accepted || print_progress(done, total, "checks")
         end
     end
     println()
@@ -966,13 +966,6 @@ function complete_solver_line(variant, opts)
     isempty(opts.retry_eta) || (line *= " | retry η = $(opts.retry_eta)")
     fallbacks = get(opts, :fallbacks, ())
     isempty(fallbacks) ? line : line * " | $(length(fallbacks)) fallback(s)"
-end
-
-"Progress bar on its own line: other output interleaves with it, so it is not redrawn in place."
-function print_progress(done, total; width=24)
-    filled = floor(Int, width * done / total)
-    println("[", repeat("=", filled), repeat(" ", width - filled), "] $done/$total checks")
-    flush(stdout)
 end
 
 "One-line outcome of a reduced solve, printed under its stage table."

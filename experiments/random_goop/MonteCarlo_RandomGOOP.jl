@@ -600,7 +600,7 @@ function run(; overrides=(;))
             # after the last trial of each class and K, not after every solve.
             (trial % 10 == 0 || trial == length(class_instances)) && save()
             done += 1
-            print_progress(done, total)
+            print_progress(done, total, "trials")
         end
     end
     println()
@@ -1010,13 +1010,6 @@ function solve_verdict(name, result, settings)
     range = k₀_range(result.validation)
     result.accepted ? "→ $name accepted at $stage: ‖K₀‖₂ = $k₀ ≤ ε₀ = $ε₀; $range." :
     "→ $name REJECTED: best ‖K₀‖₂ = $k₀ ($stage) > ε₀ = $ε₀; $range."
-end
-
-"Progress bar on its own line: other output interleaves with it, so it is not redrawn in place."
-function print_progress(done, total; width=24)
-    filled = floor(Int, width * done / total)
-    println("[", repeat("=", filled), repeat(" ", width - filled), "] $done/$total trials")
-    flush(stdout)
 end
 
 "Pass counts, one line per class and K, then a key: printed at the end of a run."
