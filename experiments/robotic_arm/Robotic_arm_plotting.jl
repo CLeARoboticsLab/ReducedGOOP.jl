@@ -7,7 +7,7 @@
 # for the two initial guesses, `robotic_arm_rho<ρ>.{pdf,html}` for every cold row,
 # `robotic_arm_rho<ρ>_warm-z-eq.{pdf,html}` for every warm row, and
 # `robotic_arm_convergence.pdf` with every row's residual on one axis (added to both repos,
-# identically). The only changes: this is a module over `experiments/robotic_arm_core.jl`
+# identically). The only changes: this is a module over `experiments/robotic_arm/robotic_arm_core.jl`
 # (the adapter below binds a `ScenarioConfig` to the source's global names), `mkpath`
 # makes the file's own directory instead of the source's fixed `examples/figures/robot_arm`,
 # `new_traces` comes from the core, where the sweep collects the traces, and `stop_reason`
@@ -28,7 +28,7 @@ isdefined(Main, :RoboticArmCore) ||
 const Core_ = Main.RoboticArmCore
 
 "Default output directory; `write_robotic_arm_plots` is normally given the run's own."
-const OUT = normpath(joinpath(@__DIR__, "..", "data", "robotic_arm_scholtes", "figures"))
+const OUT = normpath(joinpath(@__DIR__, "..", "..", "data", "robotic_arm_scholtes", "figures"))
 
 # --- adapter: the source's scenario globals, bound to one `ScenarioConfig` -------------
 const SCENARIO = Ref{Any}(nothing)
