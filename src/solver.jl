@@ -19,14 +19,14 @@ Options for `solve(PDIP(), …)`.
   - `ρ_schedule`: the relaxation of each stage. With `linesearch = :backtracking` the stages are
     solved in turn. With `:fraction_to_boundary`, ρ starts at `first(ρ_schedule)` and is multiplied
     by `1 - exp(-tightening_rate)` after a solved stage and by `1 + exp(-loosening_rate)` after an
-    unsolved one (capped at 1), for at most `max_outer_iters` stages.
+    unsolved one (capped at 1), for at most `max_outer_iters` ≥ 1 stages.
   - `max_inner_iters`: Newton steps per stage (Algorithm 5.1's t_max).
   - `tol`: bar on ‖K₀(z)‖ (K₀ = K_ρ at ρ = 0), checked before every Newton step; below it the solve stops.
     `tol_inner`: bar on ‖K_ρ(z)‖; below it the stage is solved.
   - `linesearch`: `:backtracking` (Algorithm 5.1: α ← β α while ‖K_ρ(z + α δz)‖ ≥ ‖K_ρ(z)‖ or a
     coordinate in `nonnegative_dims` would not stay positive, so that an accepted step decreases ‖K_ρ‖
     strictly; the step fails below `min_step`) or `:fraction_to_boundary` (the fraction-to-the-boundary
-    rule with τ: γ moves by α_γ, every other variable by α_σ, with no decrease test).
+    rule with 0 < τ < 1: γ moves by α_γ, every other variable by α_σ, with no decrease test).
   - `linear_solver`: `:svd` (default), `:sparseQR_J`, `:sparseQR_Jᵀ`, `:klu` or `:ldl`; see
     `_newton_step!`.
   - `η > 0`: the Levenberg–Marquardt parameter of `:klu` and `:ldl`, whose step is
@@ -94,6 +94,8 @@ function solve(
         ),
     )
     η > 0 || throw(ArgumentError("η must be positive, got $η"))
+    max_outer_iters >= 1 || throw(ArgumentError("max_outer_iters must be at least 1, got $max_outer_iters"))
+    0 < τ < 1 || throw(ArgumentError("τ must lie in (0, 1), got $τ"))
     isempty(ρ_schedule) && throw(ArgumentError("ρ_schedule is empty"))
     kkt.complementarity === :scholtes && throw(ArgumentError("PDIP does not solve the Scholtes system. Use ProjectedLM."))
     kkt.complementarity === :exact && throw(ArgumentError("PDIP cannot solve the exact complete system: its products σ ⊙ γ = 0 have no interior. Use complementarity = :perturbed, or ProjectedLM."))

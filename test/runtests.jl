@@ -1191,7 +1191,10 @@ end
             @test_throws ArgumentError RG.solve(solver, k, θ; options = Options(; η = 0.0))
             @test_throws ArgumentError RG.solve(solver, k, θ; options = Options(; linear_solver = :lu))
         end
-        for options in (RG.PDIPOptions(; linesearch = :exact), RG.PDIPOptions(; linear_solver = :normal))
+        for options in (RG.PDIPOptions(; linesearch = :exact), RG.PDIPOptions(; linear_solver = :normal),
+                        RG.PDIPOptions(; linesearch = :fraction_to_boundary, max_outer_iters = 0, tol = Inf),
+                        RG.PDIPOptions(; linesearch = :fraction_to_boundary, τ = 0.0, tol = Inf),
+                        RG.PDIPOptions(; linesearch = :fraction_to_boundary, τ = 1.0, tol = Inf))
             @test_throws ArgumentError RG.solve(RG.PDIP(), k, θ; options)
         end
         for options in (RG.LMOptions(; linear_solver = :svd), RG.LMOptions(; η = Inf),
