@@ -27,6 +27,14 @@ The fields, by group:
     start (`initialize_scholtes!`) and K₀ read.
 The evaluation state (θ, ρ) belongs to the solver, not to the container.
 
+Build a system once and solve it for as many θ as needed; another horizon or problem size needs another
+system. Its evaluators share buffers, so run one solve at a time per system, and give parallel solves a system
+each.
+
+Users can rely on `kkt_dimension`, `variable_dimension`, `parameter_dimension`, `primal_dims`,
+`preference_slack_dims`, `all_equality_stationarity_dual_dims` and `nonnegative_dims`. The other fields, and the
+constructor, are internal and may change.
+
 # The reduced system (`generate_slacked_reduced_kkt_system`)
 
 Player i has levels k = 1 (outermost) … Kⁱ (innermost) with objectives hₖ, its own
@@ -56,7 +64,6 @@ more than `quasi_order` times (default 2) is set to zero.
 For the Scholtes form of the same hierarchy (relaxed φ rows, ρ homotopy) see
 `generate_slacked_scholtes_reduced_kkt_system`.
 """
-
 struct GOOPKKTSystem{T1,T2,T3,T4,T5,T6,T7,T8,T9,T10,T11,T12,T13,T14}
     "A callable function that computes K_ρ!(out, z; θ, ρ) in-place for 'out'"
     K_ρ!::T1

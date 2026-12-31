@@ -364,10 +364,20 @@ The projected Levenberg–Marquardt method: Newton's method on K_ρ(z) = 0 for e
   3. the acceptance test: ‖K_ρ‖ falls by the fraction c α (Armijo), and strictly;
   4. the η update from the gain ratio, after the line search.
 
-`z₀` and the outputs are as for `PDIP`; the outputs add `η`, the η after the last step (to continue a
-solve from), and with `record_convergence` `η_history` (the η of each Newton step, and of a last one
-the line search rejected). `workspace`: the `NewtonStepWorkspace(kkt, options.linear_solver)` to solve in,
-which a caller solving `kkt` many times makes once and passes to every solve; by default each solve makes its own.
+`z₀` is a full iterate (length `kkt.variable_dimension`), a primal one (length of `kkt.primal_dims`; then s, σ
+and γ start at 1 and every other variable at 0), or `nothing` (the same start with x = 0). ProjectedLM needs every
+coordinate in `nonnegative_dims` strictly positive; ConstrainedLM also accepts zeros. For a Scholtes system,
+ProjectedLM therefore needs a full iterate: a primal start or `nothing` leaves ϕ, u, ũ and ŭ at zero and throws an
+`ArgumentError`. `initialize_scholtes!` makes a start that both methods accept.
+
+Returns `(; status, termination_reason, z, x, ρ, norm_K₀, norm_K_ρ, newton_steps)`, where `status` is `:solved` iff
+`norm_K₀` = ‖K₀(z)‖₂ is below `options.tol`, else `:failed`. The other outputs are for diagnosis: `svd_fallbacks`,
+`η`, the η after the last step (to continue a solve from), and with `record_convergence` the histories of `PDIP`
+and `η_history` (the η of each Newton step, and of a last one the line search rejected).
+
+`workspace`: the `NewtonStepWorkspace(kkt, options.linear_solver)` to solve in, which a caller solving `kkt` many
+times makes once and passes to every solve; by default each solve makes its own. A solve changes neither `z₀` nor θ,
+and its outputs stay valid after later solves.
 """
 function solve(
     method::Union{ProjectedLM,ConstrainedLM},
@@ -1009,7 +1019,8 @@ end
 
 Both LM methods reuse J_F, a copy of J with the columns of the held coordinates zeroed.
 For Cholesky the workspace also stores the normal equations and their CHOLMOD factor.
-The sparsity pattern stays fixed across θ, ρ and iterates.
+The sparsity pattern stays fixed across θ, ρ and iterates, so one workspace serves every solve of `kkt`
+with `linear_solver`, one solve at a time. Pass it to `solve` as `workspace`.
 """
 struct NewtonStepWorkspace{T1,T2}
     "The KKT system's Jacobian buffer (`kkt.∇K_ρ!.result_buffer`); it identifies the system served."
