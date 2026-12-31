@@ -2,6 +2,7 @@
 
 using BlockArrays: BlockArray
 using LinearAlgebra: norm
+using Printf: @printf
 using ReducedGOOP: ReducedGOOP
 
 "The ReducedGOOP method named `solver`: :constrained_lm, :projected_lm or :pdip."
@@ -105,4 +106,47 @@ function solver_stop_reason(output, options; scale = 1.0)
     reason == :line_search_failed && return "line-search stall (no accepted step)"
     reason == :no_iterations && return "no iterations"
     return string(reason)
+end
+
+"""
+Header above the table of ρ stages of one solve, which `label` names; `note` says how to read the table. The
+residual columns are ‖·‖ followed by `scaling`, and `columns` holds the study's own headings, already padded.
+"""
+function print_kkt_header(label; note, scaling="", columns, io=stdout)
+    println(io, "\n[solver exit] $label")
+    println(io, note)
+    @printf(
+        io,
+        "%-9s %-7s %6s %8s %12s %12s %10s %10s %s  %s\n",
+        "ρ",
+        "status",
+        "steps",
+        "time_s",
+        "‖K_ρ‖$scaling",
+        "‖K₀‖$scaling",
+        "K₀ min",
+        "K₀ max",
+        columns,
+        "stop"
+    )
+    flush(io)
+end
+
+"The table row of `stage`, a stage_record; `columns` holds the values under the study's own headings."
+function print_kkt_stage(stage; norm_K_ρ, norm_K₀, k₀, columns, stop, io=stdout)
+    @printf(
+        io,
+        "%-9.0e %-7s %6d %8.3f %12.2e %12.2e %10.2e %10.2e %s  %s\n",
+        stage.ρ,
+        string(stage.status),
+        stage.newton_steps,
+        stage.seconds,
+        norm_K_ρ,
+        norm_K₀,
+        minimum(k₀),
+        maximum(k₀),
+        columns,
+        stop
+    )
+    flush(io)
 end

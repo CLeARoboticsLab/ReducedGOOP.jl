@@ -995,64 +995,21 @@ function complete_verdict(formulation, mode, result, metrics, category, settings
     "→ $name accepted after $tries at $stage: ‖K₀‖/√m = $k₀ ≤ $tol; $range; $moved"
 end
 
-"Header above the table of ρ stages for one solve."
-function print_kkt_header(label; io=stdout)
-    println(io, "\n[solver exit] $label")
-    println(io, "Residuals are scaled, ‖·‖/√m; K₀ min/max are its smallest and largest unscaled rows; goal errors and minimum separation in m.")
-    @printf(
-        io,
-        "%-9s %-7s %6s %8s %12s %12s %10s %10s %8s %8s %8s  %s\n",
-        "ρ",
-        "status",
-        "steps",
-        "time_s",
-        "‖K_ρ‖/√m",
-        "‖K₀‖/√m",
-        "K₀ min",
-        "K₀ max",
-        "goal1",
-        "goal2",
-        "min_sep",
-        "stop"
-    )
-    flush(io)
-end
-
-function print_kkt_stage(;
-    ρ,
-    status,
-    newton_steps,
-    seconds,
-    rms_K_ρ,
-    rms_K₀,
-    min_K₀,
-    max_K₀,
-    physical,
-    settings,
-    stop,
-    io=stdout,
+"What print_kkt_header needs for this study's tables, whose own columns come from trajectory_columns."
+const KKT_TABLE = (;
+    note="Residuals are scaled, ‖·‖/√m; K₀ min/max are its smallest and largest unscaled rows; goal errors and minimum separation in m.",
+    scaling="/√m",
+    columns=@sprintf("%8s %8s %8s", "goal1", "goal2", "min_sep"),
 )
+
+"A trajectory's goal errors and minimum separation, for the tables of ρ stages."
+function trajectory_columns(physical, settings)
     metrics = Intersection.intersection_result_metrics(
         player_strategies(physical, settings);
         settings.goal_position1,
         settings.goal_position2,
     )
-    @printf(
-        io,
-        "%-9.0e %-7s %6d %8.3f %12.2e %12.2e %10.2e %10.2e %8.3f %8.3f %8.3f  %s\n",
-        ρ,
-        string(status),
-        newton_steps,
-        seconds,
-        rms_K_ρ,
-        rms_K₀,
-        min_K₀,
-        max_K₀,
-        metrics.goal...,
-        metrics.min_sep,
-        stop
-    )
-    flush(io)
+    @sprintf("%8.3f %8.3f %8.3f", metrics.goal..., metrics.min_sep)
 end
 
 "The solver and its linear solver, which the study's one setting `linear_solver` names together."
@@ -1148,7 +1105,7 @@ function solve_reduced_stages(reduced_kkt, problem, θ, initial_guess, settings;
     previous = nothing
     stages = Any[]
     best = nothing
-    print_kkt_header("$context | reduced KKT | $(solver_label(settings))"; io)
+    print_kkt_header("$context | reduced KKT | $(solver_label(settings))"; KKT_TABLE..., io)
     for ρ in settings.rho_schedule
         w₀ = if isnothing(previous)
             ReducedGOOP.initialize_scholtes!(
@@ -1166,17 +1123,12 @@ function solve_reduced_stages(reduced_kkt, problem, θ, initial_guess, settings;
         push!(stages, stage_record(; ρ, parameter=:rho_reduced, timed, initial=copy(w₀), final=copy(output.w)))
         reduced_kkt.K_ρ!(r, output.w; θ, ρ)
         reduced_kkt.K₀!(k₀_rows, output.w; θ)
-        print_kkt_stage(;
-            ρ,
-            status=output.status,
-            newton_steps=output.newton_steps,
-            seconds=last(stages).seconds,
-            rms_K_ρ=output.norm_K_ρ/residual_scale,
-            rms_K₀=output.norm_K₀/residual_scale,
-            min_K₀=minimum(k₀_rows),
-            max_K₀=maximum(k₀_rows),
-            physical=output.z,
-            settings,
+        print_kkt_stage(
+            last(stages);
+            norm_K_ρ=output.norm_K_ρ/residual_scale,
+            norm_K₀=output.norm_K₀/residual_scale,
+            k₀=k₀_rows,
+            columns=trajectory_columns(output.z, settings),
             stop=solver_stop_reason(output, options; scale=residual_scale),
             io,
         )
@@ -1384,6 +1336,7 @@ function solve_complete(
             attempt == 2 ? "retry (first try rejected)" : "retry $(attempt - 1) (earlier tries rejected)"
         print_kkt_header(
             "$context | complete :$(formulation.name), :$(mode.name) mode | $try_label: $(solver_label(attempt_settings))";
+            KKT_TABLE...,
             io,
         )
         for ρ in attempt_settings.rho_schedule
@@ -1397,17 +1350,12 @@ function solve_complete(
             r, r0 = zeros(complete_kkt.kkt_dimension), zeros(complete_kkt.kkt_dimension)
             complete_kkt.K_ρ!(r, y; θ, ρ)
             complete_kkt.K₀!(r0, y; θ)
-            print_kkt_stage(;
-                ρ,
-                status=output.status,
-                newton_steps=output.newton_steps,
-                seconds=last(stages).seconds,
-                rms_K_ρ=norm(r)/residual_scale,
-                rms_K₀=norm(r0)/residual_scale,
-                min_K₀=minimum(r0),
-                max_K₀=maximum(r0),
-                physical=y[complete_kkt.primal_dims],
-                settings,
+            print_kkt_stage(
+                last(stages);
+                norm_K_ρ=norm(r)/residual_scale,
+                norm_K₀=norm(r0)/residual_scale,
+                k₀=r0,
+                columns=trajectory_columns(y[complete_kkt.primal_dims], settings),
                 stop=solver_stop_reason(output, options; scale=residual_scale),
                 io,
             )

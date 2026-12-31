@@ -781,62 +781,6 @@ function cold_initialization(formulation, initial_guess, θ, settings)
     y
 end
 
-"Header above each solve's ρ-stage table; `label` names the solve."
-function print_kkt_header(label; io=stdout)
-    println(io, "\n[solver exit] $label")
-    println(io, "Residuals ‖·‖₂; K₀ min/max are its smallest and largest rows; min g is the smallest inequality value.")
-    @printf(
-        io,
-        "%-9s %-7s %6s %8s %12s %12s %10s %10s %9s %10s  %s\n",
-        "ρ",
-        "status",
-        "steps",
-        "time_s",
-        "‖K_ρ‖",
-        "‖K₀‖",
-        "K₀ min",
-        "K₀ max",
-        "‖z‖",
-        "min g",
-        "stop"
-    )
-    flush(io)
-end
-
-function print_kkt_stage(;
-    ρ,
-    status,
-    newton_steps,
-    seconds,
-    norm_K_ρ,
-    norm_K₀,
-    min_K₀,
-    max_K₀,
-    physical,
-    problem,
-    θ,
-    stop,
-    io=stdout,
-)
-    worst = ReducedGOOP.is_feasible(problem, physical, θ).worst
-    @printf(
-        io,
-        "%-9.0e %-7s %6d %8.3f %12.2e %12.2e %10.2e %10.2e %9.3f %10.2e  %s\n",
-        ρ,
-        string(status),
-        newton_steps,
-        seconds,
-        norm_K_ρ,
-        norm_K₀,
-        min_K₀,
-        max_K₀,
-        norm(physical),
-        worst,
-        stop
-    )
-    flush(io)
-end
-
 """
 Options of one ρ stage of `formulation`'s solver, PDIPOptions or LMOptions, in plain ‖·‖₂: the
 stage stops at ‖K_ρ‖₂ < ε_ρ = ρ, and the solver's ‖K₀‖₂ < epsilon_0 test, before every Newton step, stops the
@@ -893,7 +837,12 @@ function solve_system(formulation, problem, θ, initial_guess, settings; context
     stages = Any[]
     best = nothing
     solver = solver_label(formulation.solver, formulation.linear_solver)
-    print_kkt_header("$context | $(system_label(formulation.name)) | $solver"; io)
+    print_kkt_header(
+        "$context | $(system_label(formulation.name)) | $solver";
+        note="Residuals ‖·‖₂; K₀ min/max are its smallest and largest rows; min g is the smallest inequality value.",
+        columns=@sprintf("%9s %10s", "‖z‖", "min g"),
+        io,
+    )
     for ρ in settings.rho_schedule
         stage_initial = copy(y)
         options = stage_options(formulation, settings, ρ)
@@ -904,18 +853,13 @@ function solve_system(formulation, problem, θ, initial_guess, settings; context
         push!(stages, stage_record(; ρ, parameter=:rho, timed, initial=stage_initial, final=copy(y), exclude_gc=settings.exclude_gc_time))
         kkt.K_ρ!(r, y; θ, ρ)
         kkt.K₀!(r0, y; θ)
-        print_kkt_stage(;
-            ρ,
-            status=output.status,
-            newton_steps=output.newton_steps,
-            seconds=last(stages).seconds,
+        z = y[kkt.primal_dims]
+        print_kkt_stage(
+            last(stages);
             norm_K_ρ=norm(r),
             norm_K₀=norm(r0),
-            min_K₀=minimum(r0),
-            max_K₀=maximum(r0),
-            physical=y[kkt.primal_dims],
-            problem,
-            θ,
+            k₀=r0,
+            columns=@sprintf("%9.3f %10.2e", norm(z), ReducedGOOP.is_feasible(problem, z, θ).worst),
             stop=solver_stop_reason(output, options; scale=1.0),
             io,
         )
