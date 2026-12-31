@@ -1328,9 +1328,6 @@ function solve_complete(
         attempt_settings = merge(settings, overrides)
         attempt_initial = attempt <= length(damping_attempts) ? initial :
             complete_initialization(formulation, reduced_output, θ, attempt_settings)
-        y = copy(attempt_initial)
-        stages = Any[]
-        best = nothing
         try_label =
             attempt == 1 ? "first try" :
             attempt == 2 ? "retry (first try rejected)" : "retry $(attempt - 1) (earlier tries rejected)"
@@ -1339,49 +1336,21 @@ function solve_complete(
             KKT_TABLE...,
             io,
         )
-        for ρ in attempt_settings.rho_schedule
-            stage_initial = copy(y)
+        (; stages, best_stage, solution, validation) = solve_stages(
+            complete_kkt, problem, θ, attempt_settings.rho_schedule;
+            tol=settings.complete_tol,
+            scale=residual_scale,
+            columns=z -> trajectory_columns(z, settings),
+            io,
+        ) do ρ, previous
+            y = copy(attempt_initial)
+            isnothing(previous) || (y[unknowns] .= previous.z)
             options = solver_options(attempt_settings; ρ, tol=settings.complete_tol, residual_scale)
             timed = @timed ReducedGOOP.solve(solver_method(solver), system, parameters; z₀=y[unknowns], options, workspace)
-            output = study_output(timed.value, system)
-            y[unknowns] .= output.w
-            push!(stages, stage_record(; ρ, parameter=:rho, timed, initial=stage_initial, final=copy(y)))
-            # Residuals of the full complete iterate, for the table and the best-stage choice.
-            r, r0 = zeros(complete_kkt.kkt_dimension), zeros(complete_kkt.kkt_dimension)
-            complete_kkt.K_ρ!(r, y; θ, ρ)
-            complete_kkt.K₀!(r0, y; θ)
-            print_kkt_stage(
-                last(stages);
-                norm_K_ρ=norm(r)/residual_scale,
-                norm_K₀=norm(r0)/residual_scale,
-                k₀=r0,
-                columns=trajectory_columns(y[complete_kkt.primal_dims], settings),
-                stop=solver_stop_reason(output, options; scale=residual_scale),
-                io,
-            )
-            # Track the stage with the lowest ‖K₀‖ (a non-finite residual counts as Inf).
-            k₀ = isfinite(norm(r0)) ? norm(r0) : Inf
-            if isnothing(best) || k₀ < best.k₀
-                best = (; y=copy(y), ρ, k₀, index=length(stages))
-            end
+            y_final = copy(y)
+            y_final[unknowns] .= timed.value.z
+            (; initial=y, final=y_final, timed, options)
         end
-        # Judge and keep the best stage, not the last, as in solve_reduced. The full residual
-        # retains stationarity, equality, complementarity, and slack equations.
-        y = best.y
-        r, r0 = zeros(complete_kkt.kkt_dimension), zeros(complete_kkt.kkt_dimension)
-        complete_kkt.K_ρ!(r, y; θ, ρ=best.ρ)
-        complete_kkt.K₀!(r0, y; θ)
-        validation = validate_solution(
-            problem,
-            θ,
-            y[complete_kkt.primal_dims];
-            r,
-            k₀=r0,
-            rms_K_ρ=norm(r)/residual_scale,
-            rms_K₀=norm(r0)/residual_scale,
-            sign_violation=max(0.0, -minimum(y[complete_kkt.nonnegative_dims]; init=Inf)),
-            tol=settings.complete_tol,
-        )
         accepted = validation.accepted
         push!(
             attempts,
@@ -1394,8 +1363,8 @@ function solve_complete(
                 stages,
                 validation,
                 accepted,
-                best_stage=best.index,
-                solution=copy(y),
+                best_stage,
+                solution,
             ),
         )
         accepted && break
