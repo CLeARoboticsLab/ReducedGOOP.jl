@@ -1,7 +1,23 @@
-# The record, the check and the stop message of a solve, shared by the studies and the intersection demo.
+# The parts of one solve and of its record, shared by the studies and the intersection demo.
 
 using BlockArrays: BlockArray
 using ReducedGOOP: ReducedGOOP
+
+"The ReducedGOOP method named `solver`: :constrained_lm, :projected_lm or :pdip."
+function solver_method(solver)
+    solver === :constrained_lm && return ReducedGOOP.ConstrainedLM()
+    solver === :projected_lm && return ReducedGOOP.ProjectedLM()
+    solver === :pdip && return ReducedGOOP.PDIP()
+    error("unknown solver :$solver")
+end
+
+"""
+The workspace that every solve of `kkt` by an LM method with this same `linear_solver` can reuse. For Cholesky
+this includes the sparsity pattern of J_F J_Fᵀ and its symbolic factorization. `nothing` for :pdip, whose `solve`
+takes none.
+"""
+solver_workspace(kkt, solver, linear_solver) =
+    solver === :pdip ? nothing : ReducedGOOP.NewtonStepWorkspace(kkt, linear_solver)
 
 """
 One ρ stage's record: the solver's outcome, its timing (`seconds` excludes measured compilation, and

@@ -528,7 +528,7 @@ function build_double_integrator(variant, settings)
     println("Building the double integrator's reduced KKT system for $(variant.name), for the initial guesses...")
     flush(stdout)
     reduced_kkt = ReducedGOOP.generate_slacked_scholtes_reduced_kkt_system(problem; codegen=:fast_differentiation)
-    reduced_workspace = solver_workspace(reduced_kkt, settings)
+    reduced_workspace = solver_workspace(reduced_kkt, solver_settings(settings)...)
     (; variant, dynamics, problem, flatten_parameters, reduced_kkt, reduced_workspace)
 end
 
@@ -549,15 +549,16 @@ function build_systems(variant, builders, dynamics, settings)
         codegen=:fast_differentiation,
     )
     reduced_kkt = reduced_construction.value
-    reduced_workspace = solver_workspace(reduced_kkt, settings)
+    (; solver, linear_solver) = solver_settings(settings)
+    reduced_workspace = solver_workspace(reduced_kkt, solver, linear_solver)
     formulations = map(builders) do builder
         println("Building :$(builder.name) complete KKT system for $(variant.name) variant...")
         flush(stdout)
         complete_construction = @timed builder.build(problem)
         complete_kkt = complete_construction.value
         fixed = fixed_primal_formulation(complete_kkt)
-        workspace = solver_workspace(complete_kkt, settings)
-        fixed_workspace = solver_workspace(fixed.system, settings)
+        workspace = solver_workspace(complete_kkt, solver, linear_solver)
+        fixed_workspace = solver_workspace(fixed.system, solver, linear_solver)
         mapping = variable_mapping(reduced_kkt, complete_kkt)
         # The fixed-primal Jacobian keeps every row and drops the physical columns.
         @assert size(fixed.system.∇K_ρ!.result_buffer) ==
@@ -1054,15 +1055,18 @@ function print_kkt_stage(;
     flush(io)
 end
 
-solver_method(settings) = settings.linear_solver === :constrained_lm ? ReducedGOOP.ConstrainedLM() : ReducedGOOP.ProjectedLM()
-solver_backend(settings) = settings.linear_solver === :constrained_lm ? :normal : settings.linear_solver
-solver_workspace(kkt, settings) = ReducedGOOP.NewtonStepWorkspace(kkt, solver_backend(settings))
+"The solver and its linear solver, which the study's one setting `linear_solver` names together."
+function solver_settings(settings)
+    settings.linear_solver === :constrained_lm && return (; solver=:constrained_lm, linear_solver=:normal)
+    (; solver=:projected_lm, settings.linear_solver)
+end
 
 """
 Convert the RMS tolerances to Euclidean norms for one ρ stage. Constrained LM restarts
 the Kanzow rule at each stage. Projected LM uses the supplied initial η.
 """
 function solver_options(settings; ρ, tol, residual_scale)
+    (; solver, linear_solver) = solver_settings(settings)
     # Allow more steps at the last ρ if the residual is still decreasing.
     max_inner_iters = settings.max_inner_iters
     if ρ == last(settings.rho_schedule)
@@ -1073,10 +1077,10 @@ function solver_options(settings; ρ, tol, residual_scale)
         max_inner_iters,
         tol=tol * residual_scale,
         tol_inner=min(ρ, settings.inner_ρ_tol) * residual_scale,
-        linear_solver=solver_backend(settings),
+        linear_solver,
         record_convergence=true,
     )
-    if settings.linear_solver === :constrained_lm
+    if solver === :constrained_lm
         return ReducedGOOP.LMOptions(; stage..., initial_μ=settings.initial_mu, min_μ=settings.min_mu,
             c=settings.clm_c, min_step=settings.clm_min_step)
     end
@@ -1150,6 +1154,7 @@ function solve_reduced_stages(reduced_kkt, problem, θ, initial_guess, settings;
     # slack row and its product). Settings hold RMS tolerances, so they are scaled by √m.
     m = reduced_kkt.kkt_dimension
     residual_scale = sqrt(m)
+    (; solver) = solver_settings(settings)
     # F(z; ρ) and K₀ at each stage's final iterate, for the table and the validation.
     r, k₀_rows = zeros(m), zeros(m)
     previous = nothing
@@ -1161,14 +1166,14 @@ function solve_reduced_stages(reduced_kkt, problem, θ, initial_guess, settings;
             ReducedGOOP.initialize_scholtes!(
                 zeros(reduced_kkt.variable_dimension), reduced_kkt, θ, initial_guess, ρ; settings.s_floor,
             )
-        elseif settings.linear_solver === :constrained_lm && ρ <= settings.reuse_from_ρ
+        elseif solver === :constrained_lm && ρ <= settings.reuse_from_ρ
             # At small ρ, resetting the slacks and multipliers can undo earlier residual reductions.
             previous.z
         else
             ReducedGOOP.warm_start(reduced_kkt, θ, previous, ρ; settings.s_floor)
         end
         options = solver_options(settings; ρ, tol=settings.tol, residual_scale)
-        timed = @timed ReducedGOOP.solve(solver_method(settings), reduced_kkt, θ; z₀=w₀, options, workspace)
+        timed = @timed ReducedGOOP.solve(solver_method(solver), reduced_kkt, θ; z₀=w₀, options, workspace)
         output = study_output(timed.value, reduced_kkt)
         history = solver_history(timed.value)
         push!(
@@ -1376,10 +1381,11 @@ function solve_complete(
     parameters = fixed_mode ? [θ; physical] : θ
     unknowns = fixed_mode ? formulation.fixed.free : Colon()
     residual_scale = sqrt(complete_kkt.kkt_dimension)
+    (; solver) = solver_settings(settings)
     attempts = Any[]
     # Projected LM can retry with a different η₀ from the same initial point.
     # Changing the starting ρ or slack floor requires a new initialization.
-    damping_attempts = settings.linear_solver === :constrained_lm ? [(;)] :
+    damping_attempts = solver === :constrained_lm ? [(;)] :
         [(; eta_0=eta) for eta in [settings.eta_0; retry_values]]
     fallback_attempts = isnothing(reduced_output) ? () : get(settings, :fallbacks, ())
     for (attempt, overrides) in enumerate([damping_attempts; collect(fallback_attempts)])
@@ -1399,7 +1405,7 @@ function solve_complete(
         for ρ in attempt_settings.rho_schedule
             stage_initial = copy(y)
             options = solver_options(attempt_settings; ρ, tol=settings.complete_tol, residual_scale)
-            timed = @timed ReducedGOOP.solve(solver_method(attempt_settings), system, parameters; z₀=y[unknowns], options, workspace)
+            timed = @timed ReducedGOOP.solve(solver_method(solver), system, parameters; z₀=y[unknowns], options, workspace)
             output = study_output(timed.value, system)
             history = solver_history(timed.value)
             y[unknowns] .= output.w

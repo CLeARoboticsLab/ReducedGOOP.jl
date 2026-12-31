@@ -359,7 +359,7 @@ function build_systems(class, num_levels, settings)
     (; problem, layout) = get_setup(class, num_levels, settings)
     label = "$(class.name), K = $num_levels"
     # The formulation `name`: `generate(problem)`, built and timed, with the solver of `system` (:reduced or
-    # :complete) and the σ targets `slack_targets(kkt)`. The solver's setup is made by each solve (solve_setup).
+    # :complete) and the σ targets `slack_targets(kkt)`. The solver's setup is made by each solve (solver_workspace).
     function formulation(name, generate, slack_targets; system)
         print("Building the $(system_label(name)) KKT system for $label (symbolic construction, Jacobian and code generation)... ")
         flush(stdout)
@@ -837,13 +837,6 @@ function print_kkt_stage(;
     flush(io)
 end
 
-"Return the ReducedGOOP solver selected for this formulation."
-function solver_method(formulation)
-    formulation.solver === :constrained_lm && return ReducedGOOP.ConstrainedLM()
-    formulation.solver === :projected_lm && return ReducedGOOP.ProjectedLM()
-    ReducedGOOP.PDIP()
-end
-
 """
 Options of one ρ stage of `formulation`'s solver, PDIPOptions or LMOptions, in plain ‖·‖₂: the
 stage stops at ‖K_ρ‖₂ < ε_ρ = ρ, and the solver's ‖K₀‖₂ < epsilon_0 test, before every Newton step, stops the
@@ -899,7 +892,7 @@ run, when the saved results make the heap large, one costs 0.3–0.7 s (run 2026
 records the collection time inside its call (`gc_seconds`, stages.csv), and with `exclude_gc_time` its time
 leaves it out, as it leaves out compilation.
 
-The solver's setup (solve_setup) is made once per solve, before the first stage, and every stage call
+The solver's setup (solver_workspace) is made once per solve, before the first stage, and every stage call
 reuses it; its time (`setup_seconds`, without compilation and, with `exclude_gc_time`, garbage collection)
 is part of the solve's `seconds`.
 """
@@ -907,8 +900,8 @@ function solve_system(formulation, problem, θ, initial_guess, settings; context
     (; kkt) = formulation
     settings.gc_before_solve && GC.gc()
     y = cold_initialization(formulation, initial_guess, θ, settings)
-    setup = @timed solve_setup(formulation)
-    solve_keywords = setup.value
+    setup = @timed solver_workspace(kkt, formulation.solver, formulation.linear_solver)
+    solve_keywords = isnothing(setup.value) ? (;) : (; workspace=setup.value)
     setup_seconds = max(0.0, setup.time - setup.compile_time - (settings.exclude_gc_time ? setup.gctime : 0.0)) # as stage_record
     # The full residual at the stage's ρ and at ρ = 0 (K₀), for the table and the best-stage choice.
     r, r0 = zeros(kkt.kkt_dimension), zeros(kkt.kkt_dimension)
@@ -920,7 +913,7 @@ function solve_system(formulation, problem, θ, initial_guess, settings; context
         stage_initial = copy(y)
         options = stage_options(formulation, settings, ρ)
         # Measure the solve time at this ρ.
-        timed = @timed ReducedGOOP.solve(solver_method(formulation), kkt, θ; z₀=y, options, solve_keywords...)
+        timed = @timed ReducedGOOP.solve(solver_method(formulation.solver), kkt, θ; z₀=y, options, solve_keywords...)
         output = timed.value
         y .= output.z
         push!(stages, stage_record(; ρ, parameter=:rho, timed, history=stage_history(output), initial=stage_initial, final=copy(y), exclude_gc=settings.exclude_gc_time))
@@ -980,15 +973,6 @@ function solve_system(formulation, problem, θ, initial_guess, settings; context
         setup_seconds,
         compile_seconds=sum(s.compile_seconds for s in stages),
     )
-end
-
-"""
-Both LM methods reuse one NewtonStepWorkspace across all ρ stages of a solve.
-For Cholesky this includes the sparsity pattern of J_F J_Fᵀ and its symbolic factorization.
-"""
-function solve_setup(formulation)
-    formulation.solver === :pdip && return (;)
-    (; workspace=ReducedGOOP.NewtonStepWorkspace(formulation.kkt, formulation.linear_solver))
 end
 
 # ── Metrics, saved results and final summary ───────────────────────────────────
@@ -1072,18 +1056,24 @@ function write_csv(path, header, rows)
 end
 
 """
+Run RandomGOOP_plotting.py on `arguments` with uv. --no-project --isolated: a fresh environment with matplotlib
+and numpy, whatever virtual environment the shell has active.
+"""
+function run_plotting_script(arguments...)
+    script = joinpath(@__DIR__, "RandomGOOP_plotting.py")
+    # Base.run: this module's own `run` is the experiment driver.
+    Base.run(`uv run --quiet --no-project --isolated --with matplotlib --with numpy python -I $script $arguments`)
+end
+
+"""
 Figures and tables of a run (experiments/random_goop/RandomGOOP_plotting.py: Tables 2 and 3, Figs 2 and 3, under their
 run names and, for the manuscript, under its file names), written to <directory>/figures/ from the CSV
-files. Runs the Python script with uv. A failure only warns, since results.jls and the CSV files are
-already saved; rerun with plot_results(directory).
+files. A failure only warns, since results.jls and the CSV files are already saved; rerun with
+plot_results(directory).
 """
 function plot_results(directory)
-    script = joinpath(@__DIR__, "RandomGOOP_plotting.py")
-    # Base.run: this module's own `run` is the experiment driver. --no-project --isolated: a fresh
-    # environment with matplotlib and numpy, whatever virtual environment the shell has active.
-    command = `uv run --quiet --no-project --isolated --with matplotlib --with numpy python -I $script $directory`
     try
-        Base.run(command)
+        run_plotting_script(directory)
         println("Saved the figures and tables: $(joinpath(directory, "figures"))")
     catch err
         @warn "Plotting failed; the results and CSV files are saved. Rerun plot_results(\"$directory\")." exception = err
@@ -1098,7 +1088,7 @@ The run's CSV files, read by experiments/random_goop/RandomGOOP_plotting.py:
                 part of it spent compiling (jit_warmup)
   solves.csv    one row per solve (system reduced, formulation scholtes or interior_point, the (5.2);
                 complete, scholtes_complete): accepted, solve time (the setup and every stage, no compilation),
-                the setup's part of it (solve_setup), Newton steps, ‖K₀‖₂ of the judged iterate, the
+                the setup's part of it (solver_workspace), Newton steps, ‖K₀‖₂ of the judged iterate, the
                 distance between the final accepted primal solutions (distance, Fig 3), and the distance
                 between the primal iterates at the end of the stage ρ = fig3_rho (distance_fig3)
   stages.csv    one row per ρ stage of every solve: Newton steps, solve time (no compilation, and with

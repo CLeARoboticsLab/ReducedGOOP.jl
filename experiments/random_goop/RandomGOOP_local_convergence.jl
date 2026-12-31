@@ -135,7 +135,7 @@ function centers(formulation, θ, initial_guess, settings, study)
     cold = MRG.cold_initialization(formulation, initial_guess, θ, study)
     map(settings.rhos) do ρ
         options = fixed_rho_options(formulation, settings, study, ρ)
-        output = ReducedGOOP.solve(MRG.solver_method(formulation), kkt, θ; z₀=copy(cold), options)
+        output = ReducedGOOP.solve(MRG.solver_method(formulation.solver), kkt, θ; z₀=copy(cold), options)
         output.termination_reason === :inner_tolerance_reached ||
             error("the stage ρ = $ρ ended with $(output.termination_reason), ‖K_ρ‖₂ = $(output.norm_K_ρ)")
         copy(output.z)
@@ -170,7 +170,7 @@ function run(; overrides=(;))
                     # starts, and merges their primal points.
                     accept(r) = r.termination_reason === :inner_tolerance_reached
                     options = fixed_rho_options(formulation, settings, study, ρ)
-                    multi = ReducedGOOP.solve_multi(MRG.solver_method(formulation), kkt, θ, starts; options, accept)
+                    multi = ReducedGOOP.solve_multi(MRG.solver_method(formulation.solver), kkt, θ, starts; options, accept)
                     push!(records, (; mode, class=class.name, num_levels, trial, system, ρ, center, starts, multi))
                     for (j, z₀) in enumerate(starts)
                         kept = findfirst(==(z₀), multi.starts)
@@ -211,10 +211,8 @@ end
 
 "The figures of a run directory, by RandomGOOP_plotting.py --local-convergence (as MonteCarlo_RandomGOOP.plot_results)."
 function plot_results(directory)
-    script = joinpath(@__DIR__, "RandomGOOP_plotting.py")
-    command = `uv run --quiet --no-project --isolated --with matplotlib --with numpy python -I $script --local-convergence $directory`
     try
-        Base.run(command)
+        MRG.run_plotting_script("--local-convergence", directory)
         println("Saved the figures: $(joinpath(directory, "figures"))")
     catch err
         @warn "Plotting failed; the CSV files are saved. Rerun plot_results(\"$directory\")." exception = err
