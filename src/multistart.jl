@@ -18,7 +18,8 @@ the coordinates a primal point leaves out.
 The results that `accept` passes are kept, with the starts they came from (`starts`); `rejected` counts the
 others, and the starts that could not be used (an `ArgumentError` from the start or the solve: a Scholtes
 start with an inequality not strictly satisfied, or a full start not positive on `nonnegative_dims`). A start
-of neither length is an error. `accept` is a keyword because a solve
+of neither length is an error, and so are options the solver does not accept or a system it does not solve
+(an `ArgumentError`, before the first solve). `accept` is a keyword because a solve
 held at one ρ > 0 never meets the ‖K₀‖ test that sets `status`: there, `r.termination_reason ===
 :inner_tolerance_reached` is the test. `points` are the kept results' primal points `x`, each merged into the
 first earlier one within `dedupe_tol` in max-norm; `results[j]` was merged into `points[assignment[j]]`.
@@ -32,6 +33,8 @@ function solve_multi(
     accept = r -> r.status === :solved,
     dedupe_tol = 1e-4,
 )
+    _check_options(solver, kkt, options)
+    keywords = _shared_keywords(solver, kkt, options)
     results, kept, rejected = Any[], Vector{Float64}[], 0
     for start in starts
         start = Float64.(collect(start))
@@ -41,7 +44,7 @@ function solve_multi(
             ),
         )
         result = try
-            solve(solver, kkt, θ; z₀ = _multistart_z₀(kkt, θ, start, options), options)
+            solve(solver, kkt, θ; z₀ = _multistart_z₀(kkt, θ, start, options), keywords...)
         catch err
             err isa ArgumentError || rethrow()
             nothing
@@ -57,9 +60,10 @@ function solve_multi(
     (; points, results, starts = kept, assignment, rejected)
 end
 
-"The options `solve_multi` uses when none are given: the solver's defaults."
-_default_options(::PDIP) = PDIPOptions()
-_default_options(::Union{ProjectedLM,ConstrainedLM}) = LMOptions()
+"The keywords every solve of `solve_multi` shares: the options, and for the LM methods one workspace."
+_shared_keywords(::PDIP, kkt, options) = (; options)
+_shared_keywords(::Union{ProjectedLM,ConstrainedLM}, kkt, options) =
+    (; options, workspace = NewtonStepWorkspace(kkt, options.linear_solver))
 
 """
 The `z₀` of one start of `solve_multi`: a full iterate as given, a primal point as given (the solver fills the

@@ -52,6 +52,34 @@ Base.@kwdef struct PDIPOptions
     verbose::Bool = false
 end
 
+_default_options(::PDIP) = PDIPOptions()
+
+"Throw an `ArgumentError` for options the solver does not accept, or a system it does not solve."
+_check_options(solver, kkt, options) =
+    throw(ArgumentError("$(nameof(typeof(solver))) does not take $(nameof(typeof(options)))"))
+
+function _check_options(::PDIP, kkt, options::PDIPOptions)
+    (; ρ_schedule, max_outer_iters, linesearch, linear_solver, η, β, min_step, τ) = options
+    linesearch ∈ (:backtracking, :fraction_to_boundary) || throw(
+        ArgumentError(
+            "Unsupported linesearch $(linesearch). Use :backtracking or :fraction_to_boundary.",
+        ),
+    )
+    linear_solver ∈ (:svd, :sparseQR_J, :sparseQR_Jᵀ, :klu, :ldl) || throw(
+        ArgumentError(
+            "Unsupported linear_solver $(linear_solver). Use :svd, :sparseQR_J, :sparseQR_Jᵀ, :klu or :ldl.",
+        ),
+    )
+    η > 0 || throw(ArgumentError("η must be positive, got $η"))
+    max_outer_iters >= 1 || throw(ArgumentError("max_outer_iters must be at least 1, got $max_outer_iters"))
+    0 < τ < 1 || throw(ArgumentError("τ must lie in (0, 1), got $τ"))
+    isempty(ρ_schedule) && throw(ArgumentError("ρ_schedule is empty"))
+    kkt.complementarity === :scholtes && throw(ArgumentError("PDIP does not solve the Scholtes system. Use ProjectedLM."))
+    kkt.complementarity === :exact && throw(ArgumentError("PDIP cannot solve the exact complete system: its products σ ⊙ γ = 0 have no interior. Use complementarity = :perturbed, or ProjectedLM."))
+    0 < β < 1 && 0 < min_step < 1 ||
+        throw(ArgumentError("β and min_step must lie in (0, 1), got $β and $min_step"))
+end
+
 """
     solve(PDIP(), kkt::GOOPKKTSystem, θ; z₀ = nothing, options = PDIPOptions())
 
@@ -83,24 +111,7 @@ function solve(
     (; ρ_schedule, max_inner_iters, max_outer_iters, tol, tol_inner, linesearch, linear_solver, η) =
         options
     (; β, min_step, τ, tightening_rate, loosening_rate, record_convergence, verbose) = options
-    linesearch ∈ (:backtracking, :fraction_to_boundary) || throw(
-        ArgumentError(
-            "Unsupported linesearch $(linesearch). Use :backtracking or :fraction_to_boundary.",
-        ),
-    )
-    linear_solver ∈ (:svd, :sparseQR_J, :sparseQR_Jᵀ, :klu, :ldl) || throw(
-        ArgumentError(
-            "Unsupported linear_solver $(linear_solver). Use :svd, :sparseQR_J, :sparseQR_Jᵀ, :klu or :ldl.",
-        ),
-    )
-    η > 0 || throw(ArgumentError("η must be positive, got $η"))
-    max_outer_iters >= 1 || throw(ArgumentError("max_outer_iters must be at least 1, got $max_outer_iters"))
-    0 < τ < 1 || throw(ArgumentError("τ must lie in (0, 1), got $τ"))
-    isempty(ρ_schedule) && throw(ArgumentError("ρ_schedule is empty"))
-    kkt.complementarity === :scholtes && throw(ArgumentError("PDIP does not solve the Scholtes system. Use ProjectedLM."))
-    kkt.complementarity === :exact && throw(ArgumentError("PDIP cannot solve the exact complete system: its products σ ⊙ γ = 0 have no interior. Use complementarity = :perturbed, or ProjectedLM."))
-    0 < β < 1 && 0 < min_step < 1 ||
-        throw(ArgumentError("β and min_step must lie in (0, 1), got $β and $min_step"))
+    _check_options(PDIP(), kkt, options)
 
     # Initial point: s, σ and γ at 1, every other variable at 0, unless z₀ gives them.
     z = zeros(kkt.variable_dimension)
@@ -345,6 +356,37 @@ Base.@kwdef struct LMOptions
     verbose::Bool = false
 end
 
+_default_options(::Union{ProjectedLM,ConstrainedLM}) = LMOptions()
+
+"`min_step` and `c`: as given, else the method's own defaults."
+_line_search_constants(::ConstrainedLM, options) =
+    (; min_step = something(options.min_step, 1 / 1024), c = something(options.c, 0.01))
+_line_search_constants(::ProjectedLM, options) =
+    (; min_step = something(options.min_step, 1e-14), c = something(options.c, 1e-4))
+
+function _check_options(method::Union{ProjectedLM,ConstrainedLM}, kkt, options::LMOptions)
+    (; ρ_schedule, initial_μ, min_μ, η, η_min, η_max, gain_low, gain_high, τ, proj_eps, β) = options
+    (; min_step, c) = _line_search_constants(method, options)
+    if method isa ConstrainedLM
+        options.linear_solver === :normal || throw(ArgumentError("ConstrainedLM requires :normal (Cholesky)"))
+        isfinite(initial_μ) && initial_μ > 0 || throw(ArgumentError("initial_μ must be finite and positive"))
+        isfinite(min_μ) && min_μ > 0 || throw(ArgumentError("min_μ must be finite and positive"))
+    else
+        options.linear_solver in (:projected_lm, :normal, :klu, :ldl) ||
+            throw(ArgumentError("ProjectedLM requires :projected_lm, :normal, :klu or :ldl."))
+        isfinite(η) && η > 0 || throw(ArgumentError("η must be finite and positive, got $η"))
+        0 < η_min <= η_max || throw(ArgumentError("η_min and η_max must satisfy 0 < η_min <= η_max"))
+        0 <= gain_low < gain_high ||
+            throw(ArgumentError("gain_low and gain_high must satisfy 0 <= gain_low < gain_high"))
+        0 < τ < 1 || throw(ArgumentError("τ must lie in (0, 1), got $τ"))
+        proj_eps >= 0 || throw(ArgumentError("proj_eps must be nonnegative, got $proj_eps"))
+    end
+    isempty(ρ_schedule) && throw(ArgumentError("ρ_schedule is empty"))
+    0 < β < 1 && 0 < min_step < 1 ||
+        throw(ArgumentError("β and min_step must lie in (0, 1), got $β and $min_step"))
+    0 < c < 1 || throw(ArgumentError("c must lie in (0, 1), got $c"))
+end
+
 """
     solve(ConstrainedLM(), kkt::GOOPKKTSystem, θ; z₀ = nothing, options = LMOptions())
     solve(ProjectedLM(), kkt::GOOPKKTSystem, θ; z₀ = nothing, options = LMOptions())
@@ -394,26 +436,8 @@ function solve(
     (; τ, proj_eps, β, record_convergence, verbose) = options
     constrainedLM = method isa ConstrainedLM
     projectedLM = method isa ProjectedLM
-    min_step = something(options.min_step, constrainedLM ? 1/1024 : 1e-14)
-    c = something(options.c, constrainedLM ? 0.01 : 1e-4)
-    if constrainedLM
-        options.linear_solver === :normal || throw(ArgumentError("ConstrainedLM requires :normal (Cholesky)"))
-        isfinite(initial_μ) && initial_μ > 0 || throw(ArgumentError("initial_μ must be finite and positive"))
-        isfinite(min_μ) && min_μ > 0 || throw(ArgumentError("min_μ must be finite and positive"))
-    else
-        options.linear_solver in (:projected_lm, :normal, :klu, :ldl) ||
-            throw(ArgumentError("ProjectedLM requires :projected_lm, :normal, :klu or :ldl."))
-        isfinite(η) && η > 0 || throw(ArgumentError("η must be finite and positive, got $η"))
-        0 < η_min <= η_max || throw(ArgumentError("η_min and η_max must satisfy 0 < η_min <= η_max"))
-        0 <= gain_low < gain_high ||
-            throw(ArgumentError("gain_low and gain_high must satisfy 0 <= gain_low < gain_high"))
-        0 < τ < 1 || throw(ArgumentError("τ must lie in (0, 1), got $τ"))
-        proj_eps >= 0 || throw(ArgumentError("proj_eps must be nonnegative, got $proj_eps"))
-    end
-    isempty(ρ_schedule) && throw(ArgumentError("ρ_schedule is empty"))
-    0 < β < 1 && 0 < min_step < 1 ||
-        throw(ArgumentError("β and min_step must lie in (0, 1), got $β and $min_step"))
-    0 < c < 1 || throw(ArgumentError("c must lie in (0, 1), got $c"))
+    (; min_step, c) = _line_search_constants(method, options)
+    _check_options(method, kkt, options)
 
     # Initial point: s, σ and γ at 1, every other variable at 0, unless z₀ gives them.
     z = zeros(kkt.variable_dimension)

@@ -1687,6 +1687,24 @@ end
         @test_throws ArgumentError RG.ball_starts(k, center, 1; radius = 1e6, mode = :whole_iterate, max_tries = 10)
     end
 
+    @testset "solve_multi: wrong options raise, bad starts are counted, and no start affects the next" begin
+        scholtes = scholtes_kkt(prob_D)
+        starts = [prob_D.z0, [50.0, 50.0], prob_D.z0 .+ 0.05, prob_D.z0 .- 0.05]
+        for (solver, options) in ((RG.ConstrainedLM(), RG.LMOptions(; linear_solver = :klu)),
+                                  (RG.ProjectedLM(), RG.LMOptions(; η = 0.0)), (RG.PDIP(), RG.PDIPOptions()),
+                                  (RG.PDIP(), RG.LMOptions()), (RG.ConstrainedLM(), RG.PDIPOptions()))
+            @test_throws ArgumentError RG.solve_multi(solver, scholtes, θ0, starts; options)
+        end
+        for solver in (RG.ConstrainedLM(), RG.ProjectedLM())
+            S = RG.solve_multi(solver, scholtes, θ0, starts)
+            # [50, 50] leaves the box z ≤ 2, where the cold start needs strict feasibility.
+            @test S.rejected == 1 && S.starts == starts[[1, 3, 4]] && length(S.results) == 3
+            for (start, result) in zip(S.starts, S.results)
+                @test result.z == RG.solve(solver, scholtes, θ0; z₀ = scholtes_start(scholtes, start, 1.0)).z
+            end
+        end
+    end
+
     @testset "random starts are strictly feasible" begin
         Random.seed!(3)
         for z in RG.random_starts(prob_D.goop, θ0, 25; radius = 1.5, center = prob_D.z0)
