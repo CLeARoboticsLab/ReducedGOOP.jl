@@ -83,6 +83,66 @@ function validate_solution(problem, θ, z; r, k₀, rms_K_ρ, rms_K₀, sign_vio
 end
 
 """
+One solve of `kkt` down `ρ_schedule`, judged at its best stage: the first with the lowest ‖K₀‖₂, where a non-finite
+residual counts as Inf. `stage_solve(ρ, previous)` solves one stage, where `previous` is the solver's result of the
+stage before (`nothing` at first), and returns `(; initial, final, timed, options)`: the iterates of `kkt` the stage
+started from and ended at, copied since they are saved, @timed around the solve alone, and the solver's options.
+
+Prints a table row per stage; `columns(z)` gives the study's own part of it for the trajectory z. Residual norms are
+divided by `scale` before they are printed and compared with `tol`. Every ρ is solved, whatever the stages before it
+reached; only with `stop_at_failed_step` does a failed factorization or step end the solve, which then keeps that stage.
+
+Returns `(; stages, best_stage, solution, output, validation)`: the record of every stage, the index of the best one,
+its iterate, the solver's result there, and validate_solution of it.
+"""
+function solve_stages(
+    stage_solve, kkt, problem, θ, ρ_schedule;
+    tol, scale, columns, io=stdout, parameter=:rho, exclude_gc=false, stop_at_failed_step=false,
+)
+    r, k₀ = zeros(kkt.kkt_dimension), zeros(kkt.kkt_dimension)
+    stages = Any[]
+    previous, best = nothing, nothing
+    for ρ in ρ_schedule
+        (; initial, final, timed, options) = stage_solve(ρ, previous)
+        output = timed.value
+        push!(stages, stage_record(; ρ, parameter, timed, initial, final, exclude_gc))
+        kkt.K_ρ!(r, final; θ, ρ)
+        kkt.K₀!(k₀, final; θ)
+        print_kkt_stage(
+            last(stages);
+            norm_K_ρ=norm(r)/scale,
+            norm_K₀=norm(k₀)/scale,
+            k₀,
+            columns=columns(final[kkt.primal_dims]),
+            stop=solver_stop_reason(output, options; scale),
+            io,
+        )
+        norm_K₀ = isfinite(norm(k₀)) ? norm(k₀) : Inf
+        failed_step = stop_at_failed_step && output.termination_reason in (:factorization_failed, :step_failed)
+        if failed_step || isnothing(best) || norm_K₀ < best.norm_K₀
+            best = (; stage=length(stages), norm_K₀, output)
+        end
+        failed_step && break
+        previous = output
+    end
+    (; ρ, final) = stages[best.stage]
+    kkt.K_ρ!(r, final; θ, ρ)
+    kkt.K₀!(k₀, final; θ)
+    validation = validate_solution(
+        problem,
+        θ,
+        final[kkt.primal_dims];
+        r,
+        k₀,
+        rms_K_ρ=norm(r)/scale,
+        rms_K₀=norm(k₀)/scale,
+        sign_violation=max(0.0, -minimum(final[kkt.nonnegative_dims]; init=Inf)),
+        tol,
+    )
+    (; stages, best_stage=best.stage, solution=copy(final), best.output, validation)
+end
+
+"""
 ‖z − reference‖₂, `absolute` and `relative` to ‖reference‖₂ (at least `min_norm`), and `max_abs`, the largest
 component of the difference.
 """

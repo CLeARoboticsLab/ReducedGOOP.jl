@@ -812,7 +812,7 @@ end
 """
 One system's solve: `formulation` (the reduced Scholtes or (5.2), or the complete Scholtes system) by its solver
 (solver_method), from the cold start down `rho_schedule` (stage_options). Each stage starts at the previous
-one's last iterate. The solve is judged at its best stage, the one with the lowest ‖K₀‖₂: accepted iff
+one's last iterate. The solve is judged at its best stage, as solve_stages chooses it: accepted iff
 ‖K₀‖₂ <= epsilon_0 there. After the solver's ‖K₀‖₂ < epsilon_0 stop, every later stage returns at its first
 stopping test, with no Newton step. With `gc_before_solve`, a full garbage collection runs first, outside
 the stages' timing: a solve takes 10 ms to a few seconds, and a collection that the previous solves' garbage
@@ -828,14 +828,10 @@ is part of the solve's `seconds`.
 function solve_system(formulation, problem, θ, initial_guess, settings; context, io=stdout)
     (; kkt) = formulation
     settings.gc_before_solve && GC.gc()
-    y = cold_initialization(formulation, initial_guess, θ, settings)
+    start = cold_initialization(formulation, initial_guess, θ, settings)
     setup = @timed solver_workspace(kkt, formulation.solver, formulation.linear_solver)
     solve_keywords = isnothing(setup.value) ? (;) : (; workspace=setup.value)
     setup_seconds = max(0.0, setup.time - setup.compile_time - (settings.exclude_gc_time ? setup.gctime : 0.0)) # as stage_record
-    # The full residual at the stage's ρ and at ρ = 0 (K₀), for the table and the best-stage choice.
-    r, r0 = zeros(kkt.kkt_dimension), zeros(kkt.kkt_dimension)
-    stages = Any[]
-    best = nothing
     solver = solver_label(formulation.solver, formulation.linear_solver)
     print_kkt_header(
         "$context | $(system_label(formulation.name)) | $solver";
@@ -843,60 +839,29 @@ function solve_system(formulation, problem, θ, initial_guess, settings; context
         columns=@sprintf("%9s %10s", "‖z‖", "min g"),
         io,
     )
-    for ρ in settings.rho_schedule
-        stage_initial = copy(y)
-        options = stage_options(formulation, settings, ρ)
-        # Measure the solve time at this ρ.
-        timed = @timed ReducedGOOP.solve(solver_method(formulation.solver), kkt, θ; z₀=y, options, solve_keywords...)
-        output = timed.value
-        y .= output.z
-        push!(stages, stage_record(; ρ, parameter=:rho, timed, initial=stage_initial, final=copy(y), exclude_gc=settings.exclude_gc_time))
-        kkt.K_ρ!(r, y; θ, ρ)
-        kkt.K₀!(r0, y; θ)
-        z = y[kkt.primal_dims]
-        print_kkt_stage(
-            last(stages);
-            norm_K_ρ=norm(r),
-            norm_K₀=norm(r0),
-            k₀=r0,
-            columns=@sprintf("%9.3f %10.2e", norm(z), ReducedGOOP.is_feasible(problem, z, θ).worst),
-            stop=solver_stop_reason(output, options; scale=1.0),
-            io,
-        )
-        # Track the stage with the lowest ‖K₀‖₂ (a non-finite residual counts as Inf).
-        k₀ = isfinite(norm(r0)) ? norm(r0) : Inf
-        # Report a failed constrained step at the offending stage without retrying at another ρ.
-        failed_step = output.termination_reason in (:factorization_failed, :step_failed)
-        if failed_step || isnothing(best) || k₀ < best.k₀
-            best = (; y=copy(y), ρ, k₀, index=length(stages))
-        end
-        failed_step && break
-    end
-    # Judge the best stage, not the last. The full residual retains stationarity, equality,
-    # complementarity and slack equations.
-    y = best.y
-    kkt.K_ρ!(r, y; θ, ρ=best.ρ)
-    kkt.K₀!(r0, y; θ)
-    validation = validate_solution(
-        problem,
-        θ,
-        y[kkt.primal_dims];
-        r,
-        k₀=r0,
-        rms_K_ρ=norm(r),
-        rms_K₀=norm(r0),
-        sign_violation=max(0.0, -minimum(y[kkt.nonnegative_dims]; init=Inf)),
+    (; stages, best_stage, solution, output, validation) = solve_stages(
+        kkt, problem, θ, settings.rho_schedule;
         tol=settings.epsilon_0,
-    )
+        scale=1,
+        columns=z -> @sprintf("%9.3f %10.2e", norm(z), ReducedGOOP.is_feasible(problem, z, θ).worst),
+        io,
+        exclude_gc=settings.exclude_gc_time,
+        stop_at_failed_step=true,
+    ) do ρ, previous
+        initial = isnothing(previous) ? start : copy(previous.z)
+        options = stage_options(formulation, settings, ρ)
+        timed = @timed ReducedGOOP.solve(solver_method(formulation.solver), kkt, θ; z₀=initial, options, solve_keywords...)
+        (; initial, final=copy(timed.value.z), timed, options)
+    end
     (;
         accepted=validation.accepted,
         validation,
-        physical=y[kkt.primal_dims],
-        solution=y,
+        physical=solution[kkt.primal_dims],
+        solution,
         stages,
-        best_stage=best.index,
-        status=stages[best.index].status,
-        reason=stages[best.index].reason,
+        best_stage,
+        output.status,
+        reason=output.termination_reason,
         newton_steps=sum(s.newton_steps for s in stages),
         seconds=setup_seconds + sum(s.seconds for s in stages), # cumulative solve time: the setup and every ρ stage
         setup_seconds,
