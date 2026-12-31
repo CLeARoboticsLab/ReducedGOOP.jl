@@ -1,7 +1,7 @@
 # multistart.jl -- solving one KKT system from many starts: the different points of a GOOP's answer when it
 # is a set, or a study of the local convergence around one solution.
 #
-# After ScholtesReducedGOOP.jl's `src/multistart.jl` (Jingqi Li). A GOOP's answer is often a set, and
+# After ScholtesReducedGOOP.jl's `src/multistart.jl`. A GOOP's answer is often a set, and
 # different starts land in different places; merging the primal points that lie within a tolerance of each
 # other recovers the set.
 

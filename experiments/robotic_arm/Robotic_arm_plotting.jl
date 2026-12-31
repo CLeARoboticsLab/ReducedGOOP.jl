@@ -1,6 +1,6 @@
 # Robotic_arm_plotting.jl -- the robotic-arm figures: one PDF and one HTML per solve.
 #
-# Ported from ScholtesReducedGOOP.jl (Jingqi Li), `examples/robotic_arm_plot.jl`, with
+# Ported from ScholtesReducedGOOP.jl, `examples/robotic_arm_plot.jl`, with
 # `stop_reason` and `write_robotic_arm_plots` from `examples/robotic_arm.jl`. The drawing
 # code below the adapter is the source's VERBATIM, on the same Plots / GR versions, so a
 # run draws the same figures as the source's `demo()`: `robotic_arm_guess_<name>.{pdf,html}`

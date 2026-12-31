@@ -7,7 +7,7 @@ module RoboticArmCore
 # grippers; player 2 is the child. Both are 3D single integrators, so the control is
 # a velocity and the speed limits are bounds on ‖u‖.
 #
-# Ported from ScholtesReducedGOOP.jl `examples/robotic_arm.jl` (Jingqi Li): the
+# Ported from ScholtesReducedGOOP.jl `examples/robotic_arm.jl`: the
 # robosuite-scale scenario, constraints, preference hierarchy, initial guesses and the
 # ρ sweep, with the same numbers. Two differences in form, not in content:
 #

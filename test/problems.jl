@@ -1,6 +1,6 @@
 # problems.jl -- the test problems of runtests.jl and the helpers that build, evaluate and solve them:
 #   - the known-solution benchmark families (one or three players, one to three levels, quadratic or nonlinear);
-#   - the small problems of ScholtesReducedGOOP.jl's tests (Jingqi Li), written against a flat primal `z` and
+#   - the small problems of ScholtesReducedGOOP.jl's tests, written against a flat primal `z` and
 #     adapted to `ParametricGOOP` by `sproblem`;
 #   - a coupled two-player, three-level game with a unique equilibrium and a rank-deficient J (the solvers);
 #   - one-player, one-variable problems for the complete systems.
