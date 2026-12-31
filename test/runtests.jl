@@ -678,7 +678,7 @@ include(joinpath(@__DIR__, "problems.jl"))
                 @test all(≈(-1e-3), filter(!iszero, r - r0))
                 d = cos.(1:k.variable_dimension); d ./= norm(d)
                 @test jacobian(k,y,1e-3)*d ≈ (residual(k,y+1e-6d,1e-3)-residual(k,y-1e-6d,1e-3))/2e-6 atol=1e-7
-                # Down a ρ chain from z = 0, one solve per stage, as experiments/MonteCarlo_RandomGOOP.jl does.
+                # Down a ρ chain from z = 0, one solve per stage, as experiments/random_goop/MonteCarlo_RandomGOOP.jl does.
                 θ, z, scale = zeros(k.parameter_dimension), zeros(length(case.expected)), sqrt(k.kkt_dimension)
                 for ρ in (1.0, 1e-2, 1e-4, 1e-6, 1e-8, 1e-10)
                     options = RG.LMOptions(; ρ_schedule = [ρ], max_inner_iters = 1000, tol = 0.0,

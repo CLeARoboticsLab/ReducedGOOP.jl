@@ -519,7 +519,7 @@ end
 const COUPLED_EXPECTED = [5 / 11, 0.3, 5 / 11, 0.3]
 
 """
-`PDIP` down a ρ chain from the primal start x = 0, one solve per stage, as experiments/MonteCarlo_RandomGOOP.jl
+`PDIP` down a ρ chain from the primal start x = 0, one solve per stage, as experiments/random_goop/MonteCarlo_RandomGOOP.jl
 does: every stage runs to its inner tolerance (tol = 0). Returns the stages' outputs.
 """
 function pdip_chain(k; kwargs...)
