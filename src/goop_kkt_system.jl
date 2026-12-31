@@ -1,6 +1,6 @@
 """ The KKT system of a GOOP,
 
-                    K_ρ(z; θ) = 0,      z_k > 0 for k in `nonnegative_dims`,
+                    K_ρ(z; θ) = 0,      z_k ≥ 0 for k in `nonnegative_dims`,
 
 as the generators return it: the reduced interior-point system (5.2)
 (`generate_slacked_reduced_kkt_system`), the complete systems (2.12)–(2.17) and (6.1)
@@ -16,8 +16,8 @@ The fields, by group:
   - sizes: `kkt_dimension` (rows of K_ρ), `variable_dimension` (length of z),
     `parameter_dimension` (length of θ);
   - index sets of z: x, s, σ, γ, λ, ψ, for the Scholtes system its relaxations u, ũ and ŭ
-    (`relaxation_dims`), and `nonnegative_dims`, the coordinates the solver keeps positive: σ and
-    γ (and for the Scholtes system ϕ, u, ũ and ŭ). The preference slacks s are not among them:
+    (`relaxation_dims`), and `nonnegative_dims`, the coordinates PDIP and ProjectedLM keep positive
+    and ConstrainedLM keeps nonnegative: σ and γ (and for the Scholtes system ϕ, u, ũ and ŭ). The preference slacks s are not among them:
     s ≥ 0 is a row of K_ρ, s − σ = 0, like every other inequality;
   - symbolic: `K_ρ_symbolic`, `z_symbolic`, for complete and Scholtes systems also
     `slack_expressions`, for complete systems `G_symbolic` and `levels`;
@@ -97,7 +97,7 @@ struct GOOPKKTSystem{T1,T2,T3,T4,T5,T6,T7,T8,T9,T10,T11,T12,T13,T14}
     all_equality_stationarity_dual_dims::T10
     "Coordinates of stationarity duals associated with innermost preferences (reduced system only; empty otherwise)"
     innermost_stationarity_dual_dims::T11
-    "Coordinates of z the solver keeps positive (the sign box): interior point slacks and inequality constraint duals, and for the Scholtes system ϕ, u, ũ and ŭ"
+    "Coordinates of z PDIP and ProjectedLM keep positive and ConstrainedLM nonnegative (the sign box): interior point slacks and inequality constraint duals, and for the Scholtes system ϕ, u, ũ and ŭ"
     nonnegative_dims::T12
     "K_ρ in symbolics"
     K_ρ_symbolic::T13

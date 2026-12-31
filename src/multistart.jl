@@ -12,15 +12,15 @@
 `solve(solver, kkt, θ; z₀, options)` from every start, for `PDIP()`, `ProjectedLM()` or `ConstrainedLM()` (`options` of
 its type, by default its defaults). A start is a full iterate (length `kkt.variable_dimension`), used as given,
 or a primal point (length of `kkt.primal_dims`): the Scholtes system is then started by `initialize_scholtes!`
-(its cold start, at the first ρ of `options.ρ_schedule`), every other system by the solver's own start for
+(its cold start, at the first ρ of `options.ρ_schedule`, which must then be positive), every other system by the solver's own start for
 the coordinates a primal point leaves out.
 
 The results that `accept` passes are kept, with the starts they came from (`starts`); `rejected` counts the
 others, and the starts that could not be used (an `ArgumentError` from the start or the solve: a Scholtes
-start with an inequality not strictly satisfied, or a full start not positive on `nonnegative_dims`). A start
+start with an inequality not strictly satisfied, or a full start off the solver's bounds on `nonnegative_dims`). A start
 of neither length is an error, and so are options the solver does not accept or a system it does not solve
 (an `ArgumentError`, before the first solve). `accept` is a keyword because a solve
-held at one ρ > 0 never meets the ‖K₀‖ test that sets `status`: there, `r.termination_reason ===
+held at one ρ > 0 with `tol = 0` never meets the ‖K₀‖ test that sets `status`: there, `r.termination_reason ===
 :inner_tolerance_reached` is the test. `points` are the kept results' primal points `x`, each merged into the
 first earlier one within `dedupe_tol` in max-norm; `results[j]` was merged into `points[assignment[j]]`.
 """

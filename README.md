@@ -183,7 +183,7 @@ reduced one without the terms differentiated more than `quasi_order` times.
   auxiliary slacks stand for;
 - index sets for primal variables, preference slacks, interior-point slacks,
   inequality duals, the equality/stationarity dual subsets used by selective warm
-  starts, and the sign box (the coordinates kept positive);
+  starts, and the sign box (the coordinates kept positive, or nonnegative by `ConstrainedLM`);
 - KKT and variable dimensions, and tags naming the formulation (`system`) and its
   product equations (`complementarity`);
 - the symbolic residual and symbolic variable vector used to build the system, and,
