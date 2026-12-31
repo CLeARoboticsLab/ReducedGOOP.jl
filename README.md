@@ -1,7 +1,7 @@
 # ReducedGOOP.jl
 
 [![CI](https://github.com/CLeARoboticsLab/ReducedGOOP.jl/actions/workflows/test.yml/badge.svg)](https://github.com/CLeARoboticsLab/ReducedGOOP.jl/actions/workflows/test.yml)
-[![License](https://img.shields.io/badge/license-BSD--3--Clause-blue)](https://opensource.org/license/bsd-3-clause)
+[![License](https://img.shields.io/badge/license-BSD--3--Clause-blue)](LICENSE)
 
 This repository contains the implementation accompanying the paper:
 
@@ -26,9 +26,72 @@ first implemented by **Jingqi Li** in ScholtesReducedGOOP.jl, and is ported here
 
 ## Installation and Usage
 
-This repository is a Julia package. The experiment drivers use the Julia
-environment in `experiments/`, which depends on the local package at the
-repository root.
+### Package
+
+`ReducedGOOP` needs Julia 1.13 or later. Install it together with `BlockArrays`, which splits the variables and
+parameters by player:
+
+```julia
+import Pkg
+Pkg.add(url = "https://github.com/CLeARoboticsLab/ReducedGOOP.jl")
+Pkg.add("BlockArrays")
+```
+
+In this game each player has two levels, listed from the least to the most important. The most important level of
+player 1 asks for x₁ = θ₁ + x₂/4 and that of player 2 for x₂ = θ₂ + x₁/4, which leaves no freedom for the less
+important ones. At θ = (1, −1) the answer is x = (0.8, −0.8).
+
+<!-- example:start -->
+```julia
+using BlockArrays: BlockArray
+using ReducedGOOP
+
+x = BlockArray(zeros(2), [1, 1])
+θ = BlockArray([1.0, -1.0], [1, 1])
+game = ParametricGOOP(
+    x,
+    θ;
+    preferences = [
+        Function[(x, θ) -> x[1]^2, (x, θ) -> (x[1] - (θ[1] + x[2] / 4))^2],
+        Function[(x, θ) -> x[2]^2, (x, θ) -> (x[2] - (θ[2] + x[1] / 4))^2],
+    ],
+    is_prioritized_constraint = [[false, false], [false, false]],
+    equality_constraints = [nothing, nothing],
+    inequality_constraints = [(x, θ) -> [x[1] + 2], (x, θ) -> [x[2] + 2]],
+)
+
+kkt = generate_slacked_scholtes_reduced_kkt_system(game)
+workspace = NewtonStepWorkspace(kkt, :normal)
+
+ρ_schedule = [10.0^-k for k in 0:10]
+z₀ = initialize_scholtes!(zeros(kkt.variable_dimension), kkt, θ, x, first(ρ_schedule); warm = false)
+first_solve = solve(ConstrainedLM(), kkt, θ; z₀, workspace, options = LMOptions(; ρ_schedule))
+
+θ_next = [1.2, -1.0]
+ρ_schedule = [1e-7, 1e-8, 1e-9]
+z₀ = warm_start(kkt, θ_next, first_solve, first(ρ_schedule))
+second_solve = solve(ConstrainedLM(), kkt, θ_next; z₀, workspace, options = LMOptions(; ρ_schedule))
+
+println(first_solve.status, " ", round.(first_solve.x; digits = 4))
+println(second_solve.status, " ", round.(second_solve.x; digits = 4))
+```
+<!-- example:end -->
+
+It prints
+
+```
+solved [0.8, -0.8]
+solved [1.0133, -0.7467]
+```
+
+Build `kkt` and `workspace` once; only θ changes between solves. The first guess `x` must satisfy every inequality
+strictly: `is_feasible(game, x, θ).worst > 0`. `ReducedGOOP.solve_multi`, `ReducedGOOP.PDIP` and the other KKT systems are
+public but not exported.
+
+### Experiments
+
+The experiment drivers use the Julia environment in `experiments/`, which
+depends on the local package at the repository root.
 
 From the repository root:
 
@@ -43,7 +106,7 @@ import Pkg
 Pkg.instantiate()
 ```
 
-### Two-Player Intersection Scenario
+#### Two-Player Intersection Scenario
 
 The following reproduces the deterministic two-player intersection example used
 in the paper:
