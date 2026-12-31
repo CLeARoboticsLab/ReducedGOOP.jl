@@ -20,10 +20,6 @@ The constrained and projected Levenberg–Marquardt methods (`ConstrainedLM` and
 the paper, including the two-player intersection scenario and quadratic hierarchy
 benchmarks, plus a two-arm robotic pot-carrying game solved in Scholtes form.
 
-The Scholtes relaxation scheme (the explicit φ formulation, projected two-metric
-step and ρ homotopy, with the multistart layer) was designed and
-first implemented by **Jingqi Li** in ScholtesReducedGOOP.jl, and is ported here.
-
 ## Installation and Usage
 
 ### Package
