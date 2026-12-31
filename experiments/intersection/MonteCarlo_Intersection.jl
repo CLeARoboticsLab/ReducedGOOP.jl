@@ -1075,91 +1075,51 @@ function study_output(output, kkt)
 end
 
 function solve_reduced(reduced_kkt, problem, θ, initial_guess, settings; workspace, context, io=stdout)
-    best = solve_reduced_stages(reduced_kkt, problem, θ, initial_guess, settings; workspace, context, io)
-    # Restart from the same trajectory. Keep the lowest residual and count every attempt.
-    for (i, retry) in enumerate(get(settings, :retries, ()))
-        best.accepted && break
-        candidate = solve_reduced_stages(reduced_kkt, problem, θ, initial_guess, merge(settings, retry);
-            workspace, context="$context | CLM retry $i", io)
-        use_candidate = isfinite(candidate.validation.rms_K₀) &&
-            (!isfinite(best.validation.rms_K₀) || candidate.validation.rms_K₀ < best.validation.rms_K₀)
-        best = merge(use_candidate ? candidate : best, (;
-            stages=[best.stages; candidate.stages],
-            best_stage=use_candidate ? length(best.stages) + candidate.best_stage : best.best_stage,
-            newton_steps=best.newton_steps + candidate.newton_steps,
-            seconds=best.seconds + candidate.seconds,
-            compile_seconds=best.compile_seconds + candidate.compile_seconds,
-        ))
-    end
-    best
-end
-
-function solve_reduced_stages(reduced_kkt, problem, θ, initial_guess, settings; workspace, context, io)
     # F(z; ρ) has m rows: the stationarity and equality rows, then two per complementarity pair (its
     # slack row and its product). Settings hold RMS tolerances, so they are scaled by √m.
-    m = reduced_kkt.kkt_dimension
-    residual_scale = sqrt(m)
+    residual_scale = sqrt(reduced_kkt.kkt_dimension)
     (; solver) = solver_settings(settings)
-    # F(z; ρ) and K₀ at each stage's final iterate, for the table and the validation.
-    r, k₀_rows = zeros(m), zeros(m)
-    previous = nothing
-    stages = Any[]
-    best = nothing
-    print_kkt_header("$context | reduced KKT | $(solver_label(settings))"; KKT_TABLE..., io)
-    for ρ in settings.rho_schedule
-        w₀ = if isnothing(previous)
-            ReducedGOOP.initialize_scholtes!(
-                zeros(reduced_kkt.variable_dimension), reduced_kkt, θ, initial_guess, ρ; settings.s_floor,
-            )
-        elseif solver === :constrained_lm && ρ <= settings.reuse_from_ρ
-            # At small ρ, resetting the slacks and multipliers can undo earlier residual reductions.
-            previous.z
-        else
-            ReducedGOOP.warm_start(reduced_kkt, θ, previous, ρ; settings.s_floor)
-        end
-        options = solver_options(settings; ρ, tol=settings.tol, residual_scale)
-        timed = @timed ReducedGOOP.solve(solver_method(solver), reduced_kkt, θ; z₀=w₀, options, workspace)
-        output = study_output(timed.value, reduced_kkt)
-        push!(stages, stage_record(; ρ, parameter=:rho_reduced, timed, initial=copy(w₀), final=copy(output.w)))
-        reduced_kkt.K_ρ!(r, output.w; θ, ρ)
-        reduced_kkt.K₀!(k₀_rows, output.w; θ)
-        print_kkt_stage(
-            last(stages);
-            norm_K_ρ=output.norm_K_ρ/residual_scale,
-            norm_K₀=output.norm_K₀/residual_scale,
-            k₀=k₀_rows,
-            columns=trajectory_columns(output.z, settings),
-            stop=solver_stop_reason(output, options; scale=residual_scale),
+    attempts = Any[]
+    # Every retry restarts from the same trajectory.
+    for (attempt, overrides) in enumerate([[(;)]; collect(get(settings, :retries, ()))])
+        attempt_settings = merge(settings, overrides)
+        label = attempt == 1 ? context : "$context | CLM retry $(attempt - 1)"
+        print_kkt_header("$label | reduced KKT | $(solver_label(attempt_settings))"; KKT_TABLE..., io)
+        result = solve_stages(
+            reduced_kkt, problem, θ, attempt_settings.rho_schedule;
+            attempt_settings.tol,
+            scale=residual_scale,
+            columns=z -> trajectory_columns(z, settings),
             io,
-        )
-        previous = timed.value
-        # Track the stage with the lowest ‖K₀‖ (a non-finite residual counts as Inf).
-        k₀ = isfinite(output.norm_K₀) ? output.norm_K₀ : Inf
-        if isnothing(best) || k₀ < best.k₀
-            best = (; output, ρ, k₀, index=length(stages))
+            parameter=:rho_reduced,
+        ) do ρ, previous
+            w₀ = if isnothing(previous)
+                ReducedGOOP.initialize_scholtes!(
+                    zeros(reduced_kkt.variable_dimension), reduced_kkt, θ, initial_guess, ρ; attempt_settings.s_floor,
+                )
+            elseif solver === :constrained_lm && ρ <= attempt_settings.reuse_from_ρ
+                # At small ρ, resetting the slacks and multipliers can undo earlier residual reductions.
+                copy(previous.z)
+            else
+                ReducedGOOP.warm_start(reduced_kkt, θ, previous, ρ; attempt_settings.s_floor)
+            end
+            options = solver_options(attempt_settings; ρ, attempt_settings.tol, residual_scale)
+            timed = @timed ReducedGOOP.solve(solver_method(solver), reduced_kkt, θ; z₀=w₀, options, workspace)
+            (; initial=w₀, final=copy(timed.value.z), timed, options)
         end
+        push!(attempts, result)
+        result.validation.accepted && break
     end
-    # Recompute both residuals at the stage with the smallest ‖K₀‖.
-    (; output, ρ) = best
-    reduced_kkt.K_ρ!(r, output.w; θ, ρ)
-    reduced_kkt.K₀!(k₀_rows, output.w; θ)
-    validation = validate_solution(
-        problem,
-        θ,
-        output.z;
-        r,
-        k₀=k₀_rows,
-        rms_K_ρ=norm(r)/residual_scale,
-        rms_K₀=norm(k₀_rows)/residual_scale,
-        sign_violation=max(0.0, -output.sign_min),
-        tol=settings.tol,
-    )
+    # Keep the attempt with the lowest residual; the stages, steps and times count every attempt.
+    best_attempt = argmin([isfinite(a.validation.rms_K₀) ? a.validation.rms_K₀ : Inf for a in attempts])
+    (; output, validation, best_stage) = attempts[best_attempt]
+    stages = reduce(vcat, [a.stages for a in attempts])
     (;
         accepted=validation.accepted,
-        output,
+        output=study_output(output, reduced_kkt),
         validation,
         stages,
-        best_stage=best.index,
+        best_stage=best_stage + sum(length(a.stages) for a in attempts[1:(best_attempt-1)]; init=0),
         newton_steps=sum(s.newton_steps for s in stages),
         seconds=sum(s.seconds for s in stages),
         compile_seconds=sum(s.compile_seconds for s in stages),
