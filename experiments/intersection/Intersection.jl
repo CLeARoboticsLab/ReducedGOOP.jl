@@ -434,10 +434,6 @@ function demo(;
     end
     m = GOOP_kkt_system.kkt_dimension
     residual_scale = sqrt(m)
-    eq_cols = findall(
-        v -> startswith(string(v), "λ_") || startswith(string(v), "ψ_"),
-        GOOP_kkt_system.z_symbolic,
-    )
     println("[Primal-Dual] KKT Dimension: ", m)
     println("[Primal-Dual] variable Dimension: ", GOOP_kkt_system.variable_dimension)
 
@@ -513,7 +509,7 @@ function demo(;
             "speed_constraint" => :component,
         )
 
-        (; strategies, solution_dict)
+        (; strategies, solution_dict, output)
     end
 
     # ── Output directories ─────────────────────────────────────────────────────
@@ -588,8 +584,7 @@ function demo(;
         end
         rho_results = Pair{Float64,Any}[]
         stage_warmstart = warmstart_solution
-        previous_w = nothing
-        stage_preference_slacks = nothing
+        previous = nothing
         solve_sequence_succeeded = false
         instance_total_solve_time_sec = 0.0
 
@@ -597,20 +592,21 @@ function demo(;
             # The rollout can violate collision avoidance. Initialize positive
             # solver slacks even then, and retain λ/ψ for subsequent ρ stages,
             # as in the robotic-arm example's warm-z+eq continuation.
-            eq = isnothing(previous_w) ? zeros(length(eq_cols)) : previous_w[eq_cols]
-            w₀ = ReducedGOOP.initialize_scholtes!(
-                zeros(GOOP_kkt_system.variable_dimension), GOOP_kkt_system, θ, stage_warmstart, ρ; eq_cols, eq,
-                preference_slacks = stage_preference_slacks,
-            )
+            w₀ = if isnothing(previous)
+                ReducedGOOP.initialize_scholtes!(
+                    zeros(GOOP_kkt_system.variable_dimension), GOOP_kkt_system, θ, stage_warmstart, ρ,
+                )
+            else
+                ReducedGOOP.warm_start(GOOP_kkt_system, θ, previous, ρ)
+            end
             result = solve_game_instance(θ; z₀ = stage_warmstart, w₀, ρ)
             push!(rho_results, Float64(ρ) => result)
             instance_total_solve_time_sec += result.solution_dict["solve_time_sec"]
             solve_sequence_succeeded |= result.solution_dict["status"] == :solved
             # A coarse stage can miss the unperturbed KKT tolerance while still
             # providing a useful start for a finer stage; continue the schedule.
-            stage_warmstart = result.solution_dict["z"]
-            previous_w = result.solution_dict["w"]
-            stage_preference_slacks = result.solution_dict["preference_slacks"]
+            previous = result.output
+            stage_warmstart = previous.x
         end
 
         print_intersection_results(rho_results;

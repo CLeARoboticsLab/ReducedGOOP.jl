@@ -1150,36 +1150,22 @@ function solve_reduced_stages(reduced_kkt, problem, θ, initial_guess, settings;
     # slack row and its product). Settings hold RMS tolerances, so they are scaled by √m.
     m = reduced_kkt.kkt_dimension
     residual_scale = sqrt(m)
-    # When reinitializing the Scholtes variables, carry over λ and ψ.
-    eq_cols = findall(
-        v -> startswith(string(v), "λ_") || startswith(string(v), "ψ_"),
-        reduced_kkt.z_symbolic,
-    )
     # F(z; ρ) and K₀ at each stage's final iterate, for the table and the validation.
     r, k₀_rows = zeros(m), zeros(m)
-    stage_initial_guess = initial_guess
-    previous_w = nothing
-    stage_preference_slacks = nothing
+    previous = nothing
     stages = Any[]
     best = nothing
     print_kkt_header("$context | reduced KKT | $(solver_label(settings))"; io)
     for ρ in settings.rho_schedule
-        # At small ρ, resetting the slacks and multipliers can undo earlier residual reductions.
-        if settings.linear_solver === :constrained_lm && !isnothing(previous_w) && ρ <= settings.reuse_from_ρ
-            w₀ = previous_w
-        else
-            eq = isnothing(previous_w) ? zeros(length(eq_cols)) : previous_w[eq_cols]
-            w₀ = ReducedGOOP.initialize_scholtes!(
-                zeros(reduced_kkt.variable_dimension),
-                reduced_kkt,
-                θ,
-                stage_initial_guess,
-                ρ;
-                eq_cols,
-                eq,
-                preference_slacks=stage_preference_slacks,
-                settings.s_floor,
+        w₀ = if isnothing(previous)
+            ReducedGOOP.initialize_scholtes!(
+                zeros(reduced_kkt.variable_dimension), reduced_kkt, θ, initial_guess, ρ; settings.s_floor,
             )
+        elseif settings.linear_solver === :constrained_lm && ρ <= settings.reuse_from_ρ
+            # At small ρ, resetting the slacks and multipliers can undo earlier residual reductions.
+            previous.z
+        else
+            ReducedGOOP.warm_start(reduced_kkt, θ, previous, ρ; settings.s_floor)
         end
         options = solver_options(settings; ρ, tol=settings.tol, residual_scale)
         timed = @timed ReducedGOOP.solve(solver_method(settings), reduced_kkt, θ; z₀=w₀, options, workspace)
@@ -1205,9 +1191,7 @@ function solve_reduced_stages(reduced_kkt, problem, θ, initial_guess, settings;
             stop=solver_stop_reason(output, options; scale=residual_scale),
             io,
         )
-        stage_initial_guess = output.z
-        previous_w = output.w
-        stage_preference_slacks = output.preference_slacks
+        previous = timed.value
         # Track the stage with the lowest ‖K₀‖ (a non-finite residual counts as Inf).
         k₀ = isfinite(output.norm_K₀) ? output.norm_K₀ : Inf
         if isnothing(best) || k₀ < best.k₀
