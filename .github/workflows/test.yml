@@ -2,19 +2,48 @@ name: test
 on: [push, pull_request]
 jobs:
   tests:
-    name: test
+    name: test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os:
           - ubuntu-latest
-        arch:
-          - x64
+          - macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: julia-actions/setup-julia@v2
+        with:
+          version: '1.13'
       - uses: julia-actions/cache@v2
       - uses: julia-actions/julia-runtest@v1
+  aqua:
+    name: aqua
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: julia-actions/setup-julia@v2
         with:
-          prefix: "xvfb-run"
+          version: '1.13'
+      - uses: julia-actions/cache@v2
+      - name: Run Aqua in a temporary environment
+        run: |
+          julia --startup-file=no -e '
+            using Pkg
+            Pkg.activate(; temp = true)
+            Pkg.develop(; path = pwd())
+            Pkg.add("Aqua")
+            using Aqua, ReducedGOOP
+            Aqua.test_all(ReducedGOOP)'
+  fresh-install:
+    name: fresh install
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: '1.13'
+      - name: Install into an empty depot and run the README example
+        run: julia --startup-file=no .github/fresh_install.jl
