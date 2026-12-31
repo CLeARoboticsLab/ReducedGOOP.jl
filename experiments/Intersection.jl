@@ -40,6 +40,7 @@ struct Bicycle <: DynamicsModel end
 
 include(joinpath(@__DIR__, "Intersection_plotting.jl"))
 include(joinpath(@__DIR__, "dynamics.jl"))
+include(joinpath(@__DIR__, "common", "solves.jl"))
 
 # ── Problem definition ─────────────────────────────────────────────────────────
 
@@ -798,23 +799,6 @@ function print_intersection_results(rho_results; instance, attempt, residual_sca
     end
     println(io)
     return nothing
-end
-
-function solver_stop_reason(output, options; scale = 1.0)
-    k₀_name = scale == 1 ? "‖K₀‖" : "‖K₀‖/√m"
-    r_name = scale == 1 ? "‖K_ρ‖₂" : "‖K_ρ‖₂/√m"
-    reason = output.termination_reason
-    reason == :tolerance_reached &&
-        return "KKT tolerance reached ($(k₀_name) < $(round(options.tol / scale; sigdigits = 3)))"
-    reason == :inner_tolerance_reached &&
-        return "relaxed-system tolerance reached ($(r_name) < $(round(options.tol_inner / scale; sigdigits = 3)))"
-    reason == :max_inner && return "iteration limit reached (max_inner=$(options.max_inner))"
-    reason == :max_inner_iters && return "iteration limit reached (max_inner_iters=$(options.max_inner_iters))"
-    reason == :nonfinite_residual && return "solver failure: non-finite residual"
-    reason == :invalid_step && return "solver failure: invalid Newton step"
-    reason == :line_search_failed && return "line-search stall (no accepted step)"
-    reason == :no_iterations && return "no iterations"
-    return string(reason)
 end
 
 function prepare_intersection_output_dirs(run_id; debug)

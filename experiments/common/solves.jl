@@ -1,0 +1,69 @@
+# The record, the check and the stop message of a solve, shared by the studies and the intersection demo.
+
+using BlockArrays: BlockArray
+using ReducedGOOP: ReducedGOOP
+
+"""
+One ρ stage's record: the solver's outcome, its timing (`seconds` excludes measured compilation, and
+with `exclude_gc` the garbage collection inside the call too; `gc_seconds` is always recorded), its
+trace, and the iterate it started from and ended at. @timed's `compile_time` includes recompilation
+(`recompile_time` is the part of it that recompiled), so it alone is the compilation.
+"""
+function stage_record(; ρ, parameter, timed, history, initial, final, exclude_gc=false)
+    output = timed.value
+    excluded = timed.compile_time + (exclude_gc ? timed.gctime : 0.0)
+    (;
+        ρ,
+        parameter,
+        status=output.status,
+        reason=output.termination_reason,
+        newton_steps=output.newton_steps,
+        seconds=max(0.0, timed.time-excluded),
+        wall_seconds=timed.time,
+        compile_seconds=timed.compile_time,
+        gc_seconds=timed.gctime,
+        history,
+        initial,
+        final,
+    )
+end
+
+"""
+Acceptance and diagnostics of a kept iterate, whose trajectory is `z`. It is accepted iff `rms_K₀` is at
+most `tol`: ‖K₀‖/√m in the Intersection study, ‖K₀‖₂ in the RandomGOOP study, and `rms_K_ρ` likewise.
+Every other field is a saved diagnostic. `r` is the relaxed residual vector at the stage's ρ and `k₀` the
+unscaled unrelaxed one, K₀.
+"""
+function validate_solution(problem, θ, z; r, k₀, rms_K_ρ, rms_K₀, sign_violation, tol)
+    feasibility = ReducedGOOP.is_feasible(problem, z, θ) # only `worst` is used
+    x = BlockArray(z, problem.primal_dims)
+    θ_blocks = BlockArray(θ, problem.parameter_dims)
+    equality_max = maximum(abs, reduce(vcat, (f(x, θ_blocks) for f in problem.equality_constraints)))
+    (;
+        rms_K_ρ,
+        rms_K₀,
+        min_K₀=minimum(k₀),
+        max_K₀=maximum(k₀),
+        max_abs_K_ρ=maximum(abs, r),
+        sign_violation,
+        primal=(; equality_max, inequality_violation=max(0.0, -feasibility.worst)),
+        accepted=rms_K₀ <= tol,
+    )
+end
+
+function solver_stop_reason(output, options; scale = 1.0)
+    k₀_name = scale == 1 ? "‖K₀‖" : "‖K₀‖/√m"
+    r_name = scale == 1 ? "‖K_ρ‖₂" : "‖K_ρ‖₂/√m"
+    reason = output.termination_reason
+    reason == :tolerance_reached &&
+        return "KKT tolerance reached ($(k₀_name) < $(round(options.tol / scale; sigdigits = 3)))"
+    reason == :inner_tolerance_reached &&
+        return "relaxed-system tolerance reached ($(r_name) < $(round(options.tol_inner / scale; sigdigits = 3)))"
+    reason == :max_inner && return "iteration limit reached (max_inner=$(options.max_inner))"
+    reason == :max_inner_iters && return "iteration limit reached (max_inner_iters=$(options.max_inner_iters))"
+    reason == :nonfinite_residual && return "solver failure: non-finite residual"
+    reason == :invalid_step && return "solver failure: invalid Newton step"
+    reason == :line_search_failed && return "line-search stall (no accepted step)"
+    reason == :no_iterations && return "no iterations"
+    return string(reason)
+end

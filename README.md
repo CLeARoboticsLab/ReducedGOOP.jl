@@ -261,6 +261,8 @@ continuation.
 | `experiments/robotic_arm/Robotic_arm_plotting.jl` | Robotic-arm figures (Plots.jl): a PDF and an interactive HTML per initial guess and per solve, ported from ScholtesReducedGOOP.jl's `examples/robotic_arm_plot.jl`. |
 | `experiments/Intersection_plotting.jl` | Figures of the intersection scenario.                                                                                                                               |
 | `experiments/dynamics.jl`              | Dynamics constraints (unicycle, bicycle, planar double integrator, single integrators) and `unflatten_trajectory`. |
+| `experiments/common/runs.jl`           | Run directories, saved results and number formats, shared by the studies. |
+| `experiments/common/solves.jl`         | The record, the check and the stop message of a solve, shared by the studies and the intersection demo. |
 | `experiments/MonteCarlo_Intersection.jl`| Monte Carlo study of the intersection scenario: reduced solves, complete-system checks of their solutions, figures. |
 | `experiments/MonteCarlo_RandomGOOP.jl` | The §6 random GOOP study defaults to constrained LM with Cholesky for both Scholtes systems. Set `reduced_solver` and `complete_solver` to `:projected_lm` for projected LM. |
 | `experiments/RandomGOOP_local_convergence.jl`| Local convergence at fixed ρ using the RandomGOOP solver settings. Whole-iterate CLM draws perturb zero sign-constrained entries from `positive_floor`. |

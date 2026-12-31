@@ -35,11 +35,13 @@ Unicycle dynamics instead of the planar double integrator: overrides = (; dynami
 """
 module MonteCarlo_Intersection
 
-using BlockArrays, LinearAlgebra, SparseArrays, Random, Statistics, Serialization, Dates, Printf
+using BlockArrays, LinearAlgebra, SparseArrays, Random, Statistics, Serialization, Printf
 import ReducedGOOP
 import Symbolics
 import CairoMakie as CM
 include(joinpath(@__DIR__, "Intersection.jl"))
+include(joinpath(@__DIR__, "common", "runs.jl"))
+include(joinpath(@__DIR__, "common", "solves.jl"))
 
 # ── Problem definition ─────────────────────────────────────────────────────────
 
@@ -505,21 +507,6 @@ function validated_settings(overrides)
     settings
 end
 
-"""
-A directory for this run, named by its start time; a second run started in the same second gets
-_2, _3, ... so no run overwrites another.
-"""
-function run_directory(output_dir)
-    mkpath(output_dir)
-    stamp = Dates.format(now(), "yyyymmdd_HHMMSS")
-    directory = joinpath(output_dir, stamp)
-    for suffix in Iterators.countfrom(2)
-        ispath(directory) || break
-        directory = joinpath(output_dir, "$(stamp)_$suffix")
-    end
-    mkdir(directory)
-end
-
 "The game for `variant` with `dynamics` and the settings' scenario."
 variant_problem(variant, dynamics, settings) = get_setup(
     NUM_PLAYERS;
@@ -870,16 +857,6 @@ function sample_instances(rng, settings)
     instances, attempts
 end
 
-"Compact number for printouts: 1e-4, 2.5e-3, 0.1."
-function compact(x)
-    isfinite(x) || return string(x)
-    x == 0 && return "0"
-    exponent = floor(Int, log10(abs(x)))
-    -1 <= exponent <= 1 && return string(round(x; sigdigits=3))
-    mantissa = round(x / 10.0^exponent; sigdigits=3)
-    "$(isinteger(mantissa) ? Int(mantissa) : mantissa)e$exponent"
-end
-
 """
 A variant's system sizes, printed after the systems are built and on the report's summary page:
 each KKT system's variables and equations, then the size its solver works on (the reduced
@@ -1000,9 +977,6 @@ function print_progress(done, total; width=24)
     println("[", repeat("=", filled), repeat(" ", width - filled), "] $done/$total checks")
     flush(stdout)
 end
-
-"The smallest and largest unscaled K₀ rows of a validated iterate, for the verdicts."
-k₀_range(validation) = "K₀ rows from $(compact(validation.min_K₀)) to $(compact(validation.max_K₀))"
 
 "One-line outcome of a reduced solve, printed under its stage table."
 function reduced_verdict(reduced, settings)
@@ -1161,53 +1135,6 @@ function study_output(output, kkt)
     )
 end
 
-"""
-One ρ stage's record: the solver's outcome, its timing (`seconds` excludes measured compilation, and
-with `exclude_gc` the garbage collection inside the call too; `gc_seconds` is always recorded), its
-trace, and the iterate it started from and ended at. @timed's `compile_time` includes recompilation
-(`recompile_time` is the part of it that recompiled), so it alone is the compilation.
-"""
-function stage_record(; ρ, parameter, timed, history, initial, final, exclude_gc=false)
-    output = timed.value
-    excluded = timed.compile_time + (exclude_gc ? timed.gctime : 0.0)
-    (;
-        ρ,
-        parameter,
-        status=output.status,
-        reason=output.termination_reason,
-        newton_steps=output.newton_steps,
-        seconds=max(0.0, timed.time-excluded),
-        wall_seconds=timed.time,
-        compile_seconds=timed.compile_time,
-        gc_seconds=timed.gctime,
-        history,
-        initial,
-        final,
-    )
-end
-
-"""
-Acceptance and diagnostics of a kept iterate, whose trajectory is `z`. It is accepted iff its scaled
-residual `rms_K₀` is at most `tol`; every other field is a saved diagnostic. `r` is the
-relaxed residual vector at the stage's ρ and `k₀` the unscaled unrelaxed one, K₀.
-"""
-function validate_solution(problem, θ, z; r, k₀, rms_K_ρ, rms_K₀, sign_violation, tol)
-    feasibility = ReducedGOOP.is_feasible(problem, z, θ) # only `worst` is used
-    x = BlockArray(z, problem.primal_dims)
-    θ_blocks = BlockArray(θ, problem.parameter_dims)
-    equality_max = maximum(abs, reduce(vcat, (f(x, θ_blocks) for f in problem.equality_constraints)))
-    (;
-        rms_K_ρ,
-        rms_K₀,
-        min_K₀=minimum(k₀),
-        max_K₀=maximum(k₀),
-        max_abs_K_ρ=maximum(abs, r),
-        sign_violation,
-        primal=(; equality_max, inequality_violation=max(0.0, -feasibility.worst)),
-        accepted=rms_K₀ <= tol,
-    )
-end
-
 function solve_reduced(reduced_kkt, problem, θ, initial_guess, settings; workspace, context, io=stdout)
     best = solve_reduced_stages(reduced_kkt, problem, θ, initial_guess, settings; workspace, context, io)
     # Restart from the same trajectory. Keep the lowest residual and count every attempt.
@@ -1285,7 +1212,7 @@ function solve_reduced_stages(reduced_kkt, problem, θ, initial_guess, settings;
             max_K₀=maximum(k₀_rows),
             physical=output.z,
             settings,
-            stop=Intersection.solver_stop_reason(output, options; scale=residual_scale),
+            stop=solver_stop_reason(output, options; scale=residual_scale),
             io,
         )
         stage_initial_guess = output.z
@@ -1521,7 +1448,7 @@ function solve_complete(
                 max_K₀=maximum(r0),
                 physical=y[complete_kkt.primal_dims],
                 settings,
-                stop=Intersection.solver_stop_reason(output, options; scale=residual_scale),
+                stop=solver_stop_reason(output, options; scale=residual_scale),
                 io,
             )
             # Track the stage with the lowest ‖K₀‖ (a non-finite residual counts as Inf).
@@ -1637,26 +1564,6 @@ function trajectory_metrics(reduced, complete, settings)
             norm(g.scaled)/sqrt(length(g.scaled))<=settings.small_rms for g in errors
         ) && max_abs<=settings.small_max,
     )
-end
-
-"""
-Write results.jls via a temporary file and a rename, so an interrupted save never leaves a truncated file.
-`extras` adds a study's own fields to the saved payload; MonteCarlo_RandomGOOP.jl shares this function.
-"""
-function save_results(directory, settings, instances, sampling, metadata, results; extras=(;))
-    payload = (;
-        settings,
-        instances,
-        sampling,
-        metadata,
-        results,
-        extras...,
-        julia=string(VERSION),
-        blas_threads=BLAS.get_num_threads(),
-    )
-    temporary = joinpath(directory, "results.jls.tmp")
-    serialize(temporary, payload)
-    mv(temporary, joinpath(directory, "results.jls"); force=true)
 end
 
 """

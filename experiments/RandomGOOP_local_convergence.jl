@@ -37,9 +37,9 @@ using Random: Xoshiro, randn, rand
 using Printf: @printf
 using Serialization: serialize
 import ReducedGOOP
+include(joinpath(@__DIR__, "common", "runs.jl"))
 include(joinpath(@__DIR__, "MonteCarlo_RandomGOOP.jl"))
 const MRG = MonteCarlo_RandomGOOP
-const MCI = MRG.MCI
 
 """
 Replace defaults with `run(overrides = (; num_starts = 5))`. The local study inherits the solvers
@@ -147,7 +147,7 @@ end
 
 function run(; overrides=(;))
     (; settings, study) = validated_settings(overrides)
-    directory = MCI.run_directory(settings.output_dir)
+    directory = run_directory(settings.output_dir)
     println("Local convergence, $(MRG.system_label(MRG.reduced_system(study))) by $(MRG.solver_label(MRG.solver_settings(study, :reduced)...)) and ",
         "$(MRG.system_label(:scholtes_complete)) by $(MRG.solver_label(MRG.solver_settings(study, :complete)...)): $(settings.num_starts) starts in the ball of radius ",
         "$(settings.radius) around y*_ρ, ρ ∈ $(settings.rhos), modes $(settings.modes). Output: $directory")

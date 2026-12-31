@@ -50,10 +50,8 @@ module MonteCarlo_RandomGOOP
 
 using BlockArrays, LinearAlgebra, Random, Serialization, Printf
 import ReducedGOOP
-include(joinpath(@__DIR__, "MonteCarlo_Intersection.jl"))
-# MonteCarlo_Intersection's helpers (run directory, saving, solver traces, validation, number format) are
-# reused unchanged.
-const MCI = MonteCarlo_Intersection
+include(joinpath(@__DIR__, "common", "runs.jl"))
+include(joinpath(@__DIR__, "common", "solves.jl"))
 
 # ── Problem definition ─────────────────────────────────────────────────────────
 
@@ -535,7 +533,7 @@ function check_complete_kkt(record, systems, instance, settings)
         metrics.absolute <= settings.same_solution_tol ? :same_solution : :different_solution
     compared =
         category === :reduced_rejected ? " No accepted reduced solution to compare." :
-        complete.accepted ? " ‖z_complete − z_reduced‖₂ = $(MCI.compact(metrics.absolute)) ($(replace(string(category), '_' => ' ')))." : ""
+        complete.accepted ? " ‖z_complete − z_reduced‖₂ = $(compact(metrics.absolute)) ($(replace(string(category), '_' => ' ')))." : ""
     println(solve_verdict(system_label(systems.complete.name), complete, settings), compared)
     (; formulation=systems.complete.name, result=complete, metrics, distance_fig3=fig3_distance(reduced, complete, systems, settings), category)
 end
@@ -561,9 +559,9 @@ returns the run's directory, settings, instances, results and metadata.
 """
 function run(; overrides=(;))
     settings = validated_settings(overrides)
-    directory = MCI.run_directory(settings.output_dir)
+    directory = run_directory(settings.output_dir)
     instances, results, metadata = Any[], Any[], Any[]
-    save() = MCI.save_results(directory, settings, instances, nothing, metadata, results)
+    save() = save_results(directory, settings, instances, nothing, metadata, results)
     classes = filter(c -> c.name in settings.objective_classes, objective_classes(settings))
     total, done = sum(c -> length(levels_for(settings.num_levels, c.name)), classes) * settings.num_instances, 0
     println(
@@ -576,7 +574,7 @@ function run(; overrides=(;))
     )
     println(
         "Each solve: stage ρ to ‖K_ρ‖₂ < ρ; ",
-        "the solve stops, accepted, once ‖K₀‖₂ < ε₀ = $(MCI.compact(settings.epsilon_0))",
+        "the solve stops, accepted, once ‖K₀‖₂ < ε₀ = $(compact(settings.epsilon_0))",
     )
     # Untimed warm-up build, discarded: a session's first build also compiles the builders, which made the
     # first timed build ≈ 10× slower (run 20261028_231456: quadratic K = 2 reduced 8.9 s, K = 3 0.9 s).
@@ -914,7 +912,7 @@ function solve_system(formulation, problem, θ, initial_guess, settings; context
     y = cold_initialization(formulation, initial_guess, θ, settings)
     setup = @timed solve_setup(formulation)
     solve_keywords = setup.value
-    setup_seconds = max(0.0, setup.time - setup.compile_time - (settings.exclude_gc_time ? setup.gctime : 0.0)) # as MCI.stage_record
+    setup_seconds = max(0.0, setup.time - setup.compile_time - (settings.exclude_gc_time ? setup.gctime : 0.0)) # as stage_record
     # The full residual at the stage's ρ and at ρ = 0 (K₀), for the table and the best-stage choice.
     r, r0 = zeros(kkt.kkt_dimension), zeros(kkt.kkt_dimension)
     stages = Any[]
@@ -928,7 +926,7 @@ function solve_system(formulation, problem, θ, initial_guess, settings; context
         timed = @timed ReducedGOOP.solve(solver_method(formulation), kkt, θ; z₀=y, options, solve_keywords...)
         output = timed.value
         y .= output.z
-        push!(stages, MCI.stage_record(; ρ, parameter=:rho, timed, history=stage_history(output), initial=stage_initial, final=copy(y), exclude_gc=settings.exclude_gc_time))
+        push!(stages, stage_record(; ρ, parameter=:rho, timed, history=stage_history(output), initial=stage_initial, final=copy(y), exclude_gc=settings.exclude_gc_time))
         kkt.K_ρ!(r, y; θ, ρ)
         kkt.K₀!(r0, y; θ)
         print_kkt_stage(;
@@ -943,7 +941,7 @@ function solve_system(formulation, problem, θ, initial_guess, settings; context
             physical=y[kkt.primal_dims],
             problem,
             θ,
-            stop=MCI.Intersection.solver_stop_reason(output, options; scale=1.0),
+            stop=solver_stop_reason(output, options; scale=1.0),
             io,
         )
         # Track the stage with the lowest ‖K₀‖₂ (a non-finite residual counts as Inf).
@@ -960,7 +958,7 @@ function solve_system(formulation, problem, θ, initial_guess, settings; context
     y = best.y
     kkt.K_ρ!(r, y; θ, ρ=best.ρ)
     kkt.K₀!(r0, y; θ)
-    validation = MCI.validate_solution(
+    validation = validate_solution(
         problem,
         θ,
         y[kkt.primal_dims];
@@ -1010,9 +1008,9 @@ stage.
 """
 function solve_verdict(name, result, settings)
     haskey(result, :error) && return "→ $name FAILED with an exception: $(first(split(result.error, '\n')))"
-    stage = "ρ = $(MCI.compact(result.stages[result.best_stage].ρ)), stage $(result.best_stage) of $(length(result.stages))"
-    k₀, ε₀ = MCI.compact(result.validation.rms_K₀), MCI.compact(settings.epsilon_0)
-    range = MCI.k₀_range(result.validation)
+    stage = "ρ = $(compact(result.stages[result.best_stage].ρ)), stage $(result.best_stage) of $(length(result.stages))"
+    k₀, ε₀ = compact(result.validation.rms_K₀), compact(settings.epsilon_0)
+    range = k₀_range(result.validation)
     result.accepted ? "→ $name accepted at $stage: ‖K₀‖₂ = $k₀ ≤ ε₀ = $ε₀; $range." :
     "→ $name REJECTED: best ‖K₀‖₂ = $k₀ ($stage) > ε₀ = $ε₀; $range."
 end
@@ -1051,7 +1049,7 @@ function pass_count_lines(results, settings)
                 "$num_complete/$n",
                 "$(length(compared))/$n",
                 "$num_same/$(length(compared))",
-                isempty(distances) ? "—" : MCI.compact(maximum(distances)),
+                isempty(distances) ? "—" : compact(maximum(distances)),
             ),
         )
     end
@@ -1059,7 +1057,7 @@ function pass_count_lines(results, settings)
         lines,
         "",
         "reduced, complete: accepted / trials; both: trials where both were accepted; same z: of those,",
-        "‖z_complete − z_reduced‖₂ ≤ same_solution_tol = $(MCI.compact(settings.same_solution_tol)).",
+        "‖z_complete − z_reduced‖₂ ≤ same_solution_tol = $(compact(settings.same_solution_tol)).",
     )
     lines
 end
