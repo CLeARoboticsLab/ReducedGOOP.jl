@@ -1044,6 +1044,8 @@ Without `warm` (its cold start): margin 1 and no seed, G > 0 strictly, σ = G, �
 ϕ = 0.1ρ / ũ, and ũ, u and ŭ as above. G, h and the relaxations' ρ𝟙 − [σₖ ⊙ γₘ]ₘ, ρ − σ ⊙ γ and
 ρ − ũ ⊙ ϕ are the system's `slack_targets!` (for the complete system, its caps with σₖ in place of
 Gⱼ). Every product starts at 0.1ρ or less, so every relaxation starts at 0.9ρ or more.
+
+θ, `x`, `eq` and `preference_slacks` may be views of `z`: they are copied before `z` is overwritten.
 """
 function initialize_scholtes!(
     z,
@@ -1066,6 +1068,8 @@ function initialize_scholtes!(
     )
     isnothing(preference_slacks) || all(isfinite, preference_slacks) ||
         throw(ArgumentError("preference_slacks must be finite"))
+    θ, x, eq = collect(θ), collect(x), collect(eq)
+    preference_slacks = isnothing(preference_slacks) ? nothing : collect(preference_slacks)
     targets = zeros(length(kkt.slack_expressions))
     # The row of each σ, u, ũ and ŭ in `targets` (`slack_expressions`), by its coordinate in z.
     row = zeros(Int, kkt.variable_dimension)

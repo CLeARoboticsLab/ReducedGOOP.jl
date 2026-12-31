@@ -543,6 +543,26 @@ include(joinpath(@__DIR__, "problems.jl"))
             @test_throws ArgumentError RG.initialize_scholtes!(zeros(1), RG.generate_slacked_reduced_kkt_system(prob_E.goop),
                 θ0, [0.1, 0.2], 1e-3)
         end
+
+        @testset "initialize_scholtes!: inputs that are views of the iterate it overwrites" begin
+            goop = RG.ParametricGOOP(BlockArray([0.0], [1]), BlockArray([0.0], [1]);
+                preferences = [Function[(x, t) -> [1 - x[1]], (x, t) -> (x[1] - t[1])^2 / 2]],
+                is_prioritized_constraint = [[true, false]], equality_constraints = [nothing],
+                inequality_constraints = [(x, t) -> [3 + t[1] - x[1]]])
+            k = RG.generate_slacked_scholtes_reduced_kkt_system(goop)
+            eq_cols = k.all_equality_stationarity_dual_dims
+            iterate = 1 .+ 0.1 .* (1:(k.variable_dimension))
+            inputs(z) = (; θ = view(z, [length(z)]), x = view(z, k.primal_dims), eq = view(z, eq_cols),
+                preference_slacks = view(z, k.preference_slack_dims))
+            start(z, (; θ, x, eq, preference_slacks)) =
+                RG.initialize_scholtes!(z, k, θ, x, 1e-3; eq_cols, eq, preference_slacks)
+            separate = map(copy, inputs(iterate))
+            expected = start(zeros(k.variable_dimension), separate)
+            for name in keys(separate)
+                z = collect(iterate)
+                @test start(z, merge(separate, NamedTuple{(name,)}((inputs(z)[name],)))) == expected
+            end
+        end
     end
 
     @testset "1.3 Complete systems" begin
