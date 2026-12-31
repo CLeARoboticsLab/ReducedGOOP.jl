@@ -1,8 +1,15 @@
-# Run directories, saved results and number formats, shared by the studies.
+# Settings, run directories, saved results and number formats, shared by the studies.
 
 using Dates: Dates, now
 using LinearAlgebra: BLAS
 using Serialization: serialize
+
+"`defaults` merged with `overrides`; a name that `defaults` does not have is an error."
+function merged_settings(defaults, overrides)
+    unknown = setdiff(keys(overrides), keys(defaults))
+    isempty(unknown) || error("Unknown setting(s) in overrides: $(join(unknown, ", "))")
+    merge(defaults, overrides)
+end
 
 """
 A directory for this run, named by its start time; a second run started in the same second gets

@@ -60,10 +60,7 @@ default_settings() = (;
 )
 
 function validated_settings(overrides)
-    defaults = default_settings()
-    unknown = setdiff(keys(overrides), keys(defaults))
-    isempty(unknown) || error("Unknown setting(s) in overrides: $(join(unknown, ", "))")
-    settings = merge(defaults, overrides)
+    settings = merged_settings(default_settings(), overrides)
     all(in((:primal_only, :whole_iterate)), settings.modes) || error("modes must be :primal_only and/or :whole_iterate")
     study = MRG.validated_settings(settings.study_overrides)
     settings.rhos == study.rho_schedule[1:length(settings.rhos)] ||

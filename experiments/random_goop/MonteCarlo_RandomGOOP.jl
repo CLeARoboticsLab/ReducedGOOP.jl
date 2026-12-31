@@ -298,10 +298,7 @@ level, own-block kind or solver, a linear solver its solver does not take, a K b
 schedule is an error.
 """
 function validated_settings(overrides)
-    defaults = default_settings()
-    unknown = setdiff(keys(overrides), keys(defaults))
-    isempty(unknown) || error("Unknown setting(s) in overrides: $(join(unknown, ", "))")
-    settings = merge(defaults, overrides)
+    settings = merged_settings(default_settings(), overrides)
     reduced = solver_settings(settings, :reduced)
     complete = solver_settings(settings, :complete)
     settings = merge(settings, (;

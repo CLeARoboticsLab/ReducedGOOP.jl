@@ -471,11 +471,8 @@ apply whenever the resulting dynamics_model is :unicycle, whether default_settin
 sets it; `overrides` still win over them.
 """
 function validated_settings(overrides)
-    defaults = default_settings()
-    unknown = setdiff(keys(overrides), keys(defaults))
-    isempty(unknown) || error("Unknown setting(s) in overrides: $(join(unknown, ", "))")
-    is_unicycle(merge(defaults, overrides)) && (defaults = merge(defaults, unicycle_defaults()))
-    settings = merge(defaults, overrides)
+    settings = merged_settings(default_settings(), overrides)
+    is_unicycle(settings) && (settings = merge(merge(settings, unicycle_defaults()), overrides))
     settings.dynamics_model in (:planar_double_integrator, :unicycle) ||
         error("dynamics_model must be :planar_double_integrator or :unicycle")
     settings.num_instances > 0 && settings.planning_horizon >= 2 || error("invalid num_instances or planning_horizon")
