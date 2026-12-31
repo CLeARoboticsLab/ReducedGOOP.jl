@@ -1098,18 +1098,6 @@ function solver_options(settings; ρ, tol, residual_scale)
 end
 
 """
-Record ‖K_ρ‖, ‖K₀‖ and η before each step and at the final iterate of the ρ stage
-(`newton_steps` + 1 rows). For constrained LM, η = √μ.
-"""
-function solver_history(output)
-    history = NamedTuple{(:norm_K_ρ, :norm_K₀, :eta),NTuple{3,Float64}}[
-        (; norm_K_ρ=output.norm_K_ρ_history[k], norm_K₀=output.norm_K₀_history[k], eta=output.η_history[k])
-        for k in 1:output.newton_steps
-    ]
-    push!(history, (; norm_K_ρ=output.norm_K_ρ, norm_K₀=output.norm_K₀, eta=output.η))
-end
-
-"""
 An LM output under the names the study's records, results.jls and the report use: `z` the
 trajectory, `w` the full iterate and `eta` the final η, with `newton_steps`, the preference slacks and the
 smallest sign-constrained coordinate of `kkt`, the system it solved.
@@ -1175,11 +1163,7 @@ function solve_reduced_stages(reduced_kkt, problem, θ, initial_guess, settings;
         options = solver_options(settings; ρ, tol=settings.tol, residual_scale)
         timed = @timed ReducedGOOP.solve(solver_method(solver), reduced_kkt, θ; z₀=w₀, options, workspace)
         output = study_output(timed.value, reduced_kkt)
-        history = solver_history(timed.value)
-        push!(
-            stages,
-            stage_record(; ρ, parameter=:rho_reduced, timed=merge(timed, (; value=output)), history, initial=copy(w₀), final=copy(output.w)),
-        )
+        push!(stages, stage_record(; ρ, parameter=:rho_reduced, timed, initial=copy(w₀), final=copy(output.w)))
         reduced_kkt.K_ρ!(r, output.w; θ, ρ)
         reduced_kkt.K₀!(k₀_rows, output.w; θ)
         print_kkt_stage(;
@@ -1407,12 +1391,8 @@ function solve_complete(
             options = solver_options(attempt_settings; ρ, tol=settings.complete_tol, residual_scale)
             timed = @timed ReducedGOOP.solve(solver_method(solver), system, parameters; z₀=y[unknowns], options, workspace)
             output = study_output(timed.value, system)
-            history = solver_history(timed.value)
             y[unknowns] .= output.w
-            push!(
-                stages,
-                stage_record(; ρ, parameter=:rho, timed=merge(timed, (; value=output)), history, initial=stage_initial, final=copy(y)),
-            )
+            push!(stages, stage_record(; ρ, parameter=:rho, timed, initial=stage_initial, final=copy(y)))
             # Residuals of the full complete iterate, for the table and the best-stage choice.
             r, r0 = zeros(complete_kkt.kkt_dimension), zeros(complete_kkt.kkt_dimension)
             complete_kkt.K_ρ!(r, y; θ, ρ)

@@ -20,13 +20,26 @@ solver_workspace(kkt, solver, linear_solver) =
     solver === :pdip ? nothing : ReducedGOOP.NewtonStepWorkspace(kkt, linear_solver)
 
 """
-One ρ stage's record: the solver's outcome, its timing (`seconds` excludes measured compilation, and
-with `exclude_gc` the garbage collection inside the call too; `gc_seconds` is always recorded), its
-trace, and the iterate it started from and ended at. @timed's `compile_time` includes recompilation
-(`recompile_time` is the part of it that recompiled), so it alone is the compilation.
+One ρ stage's record, from `timed`, @timed around the solve: the solver's outcome, its timing (`seconds`
+excludes measured compilation, and with `exclude_gc` the garbage collection inside the call too;
+`gc_seconds` is always recorded), its trace, and the iterate it started from and ended at. @timed's
+`compile_time` includes recompilation (`recompile_time` is the part of it that recompiled), so it alone
+is the compilation.
+
+The trace `history` holds ‖K_ρ‖₂ (`norm_K_ρ`), ‖K₀‖₂ (`norm_K₀`) and η (`eta`, for constrained LM √μ) of the
+stage's last iterate, with the η a next step would start from; when the solver recorded its histories
+(record_convergence), preceded by one row per iterate a Newton step was taken from: `newton_steps` + 1 rows.
+PDIP returns no η: `eta` is NaN.
 """
-function stage_record(; ρ, parameter, timed, history, initial, final, exclude_gc=false)
+function stage_record(; ρ, parameter, timed, initial, final, exclude_gc=false)
     output = timed.value
+    history = [(; norm_K_ρ=output.norm_K_ρ, norm_K₀=output.norm_K₀, eta=get(output, :η, NaN))]
+    if haskey(output, :norm_K_ρ_history)
+        steps = 1:output.newton_steps
+        etas = haskey(output, :η_history) ? output.η_history[steps] : fill(NaN, length(steps))
+        recorded = zip(output.norm_K_ρ_history[steps], output.norm_K₀_history[steps], etas)
+        prepend!(history, [(; norm_K_ρ, norm_K₀, eta) for (norm_K_ρ, norm_K₀, eta) in recorded])
+    end
     excluded = timed.compile_time + (exclude_gc ? timed.gctime : 0.0)
     (;
         ρ,

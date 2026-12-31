@@ -841,7 +841,7 @@ end
 Options of one ρ stage of `formulation`'s solver, PDIPOptions or LMOptions, in plain ‖·‖₂: the
 stage stops at ‖K_ρ‖₂ < ε_ρ = ρ, and the solver's ‖K₀‖₂ < epsilon_0 test, before every Newton step, stops the
 whole solve. The timed call records no per-step history (record_convergence off): the CSV files need only
-the stage's last iterate (stage_history), and the timing should hold the solve alone.
+the stage's last iterate (stage_record), and the timing should hold the solve alone.
 
 The damping rule depends on the solver.
   ConstrainedLM starts each stage at μ₀ = max(min_mu, initial_mu ‖K_ρ(z₀)‖₂) and sets
@@ -863,21 +863,6 @@ function stage_options(formulation, settings, ρ)
     solver === :pdip && return ReducedGOOP.PDIPOptions(; stage..., η=eta_0)
     linear_solver === :klu && return ReducedGOOP.LMOptions(; stage..., η=eta_0, η_min=eta_0, η_max=eta_0)
     ReducedGOOP.LMOptions(; stage..., η=eta_0)
-end
-
-"""
-A stage's trace: ‖K_ρ‖₂ (`norm_K_ρ`), ‖K₀‖₂ (`norm_K₀`) and η (`eta`) of the stage's last iterate, with the η a
-next step would start from; when the solver recorded its histories (record_convergence), preceded by one row
-per iterate a Newton step was taken from: `newton_steps` + 1 rows. PDIP returns no η: `eta` is NaN.
-"""
-function stage_history(output)
-    last_row = (; norm_K_ρ=output.norm_K_ρ, norm_K₀=output.norm_K₀, eta=get(output, :η, NaN))
-    haskey(output, :norm_K_ρ_history) || return [last_row]
-    eta(k) = haskey(output, :η_history) ? output.η_history[k] : NaN
-    history = [
-        (; norm_K_ρ=output.norm_K_ρ_history[k], norm_K₀=output.norm_K₀_history[k], eta=eta(k)) for k in 1:output.newton_steps
-    ]
-    push!(history, last_row)
 end
 
 """
@@ -916,7 +901,7 @@ function solve_system(formulation, problem, θ, initial_guess, settings; context
         timed = @timed ReducedGOOP.solve(solver_method(formulation.solver), kkt, θ; z₀=y, options, solve_keywords...)
         output = timed.value
         y .= output.z
-        push!(stages, stage_record(; ρ, parameter=:rho, timed, history=stage_history(output), initial=stage_initial, final=copy(y), exclude_gc=settings.exclude_gc_time))
+        push!(stages, stage_record(; ρ, parameter=:rho, timed, initial=stage_initial, final=copy(y), exclude_gc=settings.exclude_gc_time))
         kkt.K_ρ!(r, y; θ, ρ)
         kkt.K₀!(r0, y; θ)
         print_kkt_stage(;
