@@ -141,11 +141,11 @@ function create_planner_from_context(
         @printf("[Robotic_arm_receding] T = %d, residual rows m = %d, √m = %.3f\n",
                 ctx.planning_horizon, ctx.arm.m, scale)
         θ = Core_.scenario_parameters(ctx.x_init)
-        plotting = get(ENV, "GOOP_PLOT", "1") != "0"
+        plot_fig = get(ENV, "GOOP_PLOT", "1") != "0"
         cold_traces = Dict{Float64,NamedTuple}()
         st = @timed Core_.solve_rho_sweep(ctx.arm, θ; rho_schedule = ctx.rho_schedule,
             linear_solver = ctx.linear_solver, proj_eps = ctx.proj_eps,
-            max_inner = ctx.max_inner, tol = ctx.tol, stop_at_tol, collect_traces = plotting,
+            max_inner = ctx.max_inner, tol = ctx.tol, stop_at_tol, collect_traces = plot_fig,
             on_result = (tag, ρ, r, elapsed, tr) -> begin
                 @printf("[Robotic_arm_receding]   rho=%.0e %-10s ‖K₀‖/√m=%.3e %-10s goal_dist=%.5f  %4d steps %.2f s\n",
                         ρ, tag, k₀(r), k₀(r) < ctx.tol ? "converged" : "", goal_dist(r.z), r.newton_steps, elapsed)
@@ -163,7 +163,7 @@ function create_planner_from_context(
         @printf("[Robotic_arm_receding] solved: %s, rho=%.0e, ‖K₀‖/√m=%.3e, goal_dist=%.5f\n",
                 scheme, result.rho, k₀(result), goal_dist(result.z))
         # As the source's planner: every row's figures, after the plan is chosen.
-        if plotting
+        if plot_fig
                 tp = @elapsed plot_count = Base.invokelatest(plotting(:write_robotic_arm_plots), sc, cold, warm,
                 cold_traces; max_inner = ctx.max_inner, tol = ctx.tol, tol_scale = scale,
                 output_dir = ctx.output_dir)
