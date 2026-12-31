@@ -39,7 +39,7 @@ CLAUDE.md
 .claude/
 .codebase-memory/
 
-# Python bytecode cache (experiments/RandomGOOP_plotting.py)
+# Python bytecode cache (experiments/random_goop/RandomGOOP_plotting.py)
 __pycache__/
 
 # The manuscript: its own repo (Overleaf), not tracked here
