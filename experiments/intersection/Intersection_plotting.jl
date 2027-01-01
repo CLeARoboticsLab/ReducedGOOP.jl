@@ -176,119 +176,31 @@ function plot_vehicle_separation!(ax, profiles; timestep, linestyle = :solid, la
 end
 
 function draw_intersection_map!(ax; map_end, lane_width, offset = 0.2)
-    vertical_road_background = CairoMakie.Polygon(
-        CairoMakie.Point2f[
-            (-lane_width - offset, -map_end),
-            (lane_width + offset, -map_end),
-            (lane_width + offset, map_end),
-            (-lane_width - offset, map_end),
-        ],
-    )
-    CairoMakie.poly!(ax, vertical_road_background, color = :white)
-    CairoMakie.lines!(
-        ax,
-        [-lane_width - offset, -lane_width - offset],
-        [-map_end, -lane_width],
-        color = :black,
-        linewidth = 1,
-    )
-    CairoMakie.lines!(
-        ax,
-        [-lane_width - offset, -lane_width - offset],
-        [map_end, lane_width],
-        color = :black,
-        linewidth = 1,
-    )
-    CairoMakie.lines!(
-        ax,
-        [lane_width + offset, lane_width + offset],
-        [-map_end, -lane_width],
-        color = :black,
-        linewidth = 1,
-    )
-    CairoMakie.lines!(
-        ax,
-        [lane_width + offset, lane_width + offset],
-        [map_end, lane_width],
-        color = :black,
-        linewidth = 1,
-    )
+    edge = lane_width + offset
+    rectangle!(x, y; color) =
+        CairoMakie.poly!(ax, CairoMakie.Point2f[(-x, -y), (x, -y), (x, y), (-x, y)]; color)
+    line!(x, y; kwargs...) = CairoMakie.lines!(ax, x, y; kwargs...)
 
-    horizontal_road_background = CairoMakie.Polygon(
-        CairoMakie.Point2f[
-            (-map_end, -lane_width - offset),
-            (map_end, -lane_width - offset),
-            (map_end, lane_width + offset),
-            (-map_end, lane_width + offset),
-        ],
-    )
-    CairoMakie.poly!(ax, horizontal_road_background, color = :white)
-    CairoMakie.lines!(
-        ax,
-        [-lane_width - offset, -map_end],
-        [-lane_width - offset, -lane_width - offset],
-        color = :black,
-        linewidth = 1,
-    )
-    CairoMakie.lines!(
-        ax,
-        [-lane_width - offset, -map_end],
-        [lane_width + offset, lane_width + offset],
-        color = :black,
-        linewidth = 1,
-    )
-    CairoMakie.lines!(
-        ax,
-        [lane_width + offset, map_end],
-        [lane_width + offset, lane_width + offset],
-        color = :black,
-        linewidth = 1,
-    )
-    CairoMakie.lines!(
-        ax,
-        [lane_width + offset, map_end],
-        [-lane_width - offset, -lane_width - offset],
-        color = :black,
-        linewidth = 1,
-    )
+    rectangle!(edge, map_end; color = :white)
+    rectangle!(map_end, edge; color = :white)
+    for side in (-edge, edge), stretch in ([-map_end, -edge], [edge, map_end])
+        line!([side, side], stretch; color = :black, linewidth = 1)
+        line!(stretch, [side, side]; color = :black, linewidth = 1)
+    end
 
-    vertical_road = CairoMakie.Polygon(
-        CairoMakie.Point2f[
-            (-lane_width, -map_end),
-            (lane_width, -map_end),
-            (lane_width, map_end),
-            (-lane_width, map_end),
-        ],
-    )
-    CairoMakie.poly!(ax, vertical_road, color = :gray)
+    rectangle!(lane_width, map_end; color = :gray)
+    rectangle!(map_end, lane_width; color = :gray)
+    for stretch in ([-map_end, -lane_width], [lane_width, map_end])
+        line!(stretch, [0, 0]; color = :yellow, linewidth = 2)
+        line!([0, 0], stretch; color = :yellow, linewidth = 2)
+    end
 
-    horizontal_road = CairoMakie.Polygon(
-        CairoMakie.Point2f[
-            (-map_end, -lane_width),
-            (map_end, -lane_width),
-            (map_end, lane_width),
-            (-map_end, lane_width),
-        ],
-    )
-    CairoMakie.poly!(ax, horizontal_road, color = :gray)
-
-    # Lane center lines
-    CairoMakie.lines!(ax, [-lane_width, -map_end], [0, 0], color = :yellow, linewidth = 2)
-    CairoMakie.lines!(ax, [lane_width, map_end], [0, 0], color = :yellow, linewidth = 2)
-    CairoMakie.lines!(ax, [0, 0], [-lane_width, -map_end], color = :yellow, linewidth = 2)
-    CairoMakie.lines!(ax, [0, 0], [lane_width, map_end], color = :yellow, linewidth = 2)
-
-    # Direction arrows
-    xs = [-3.0, 3.0, 1.0, -1.0]
-    ys = [-1.0, 1.0, -3.0, 3.0]
-    us = [1.0, -1.0, 0.0, 0.0]
-    vs = [0.0, 0.0, 1.0, -1.0]
+    positions = CairoMakie.Point2f[(-3, -1), (3, 1), (1, -3), (-1, 3)]
+    directions = CairoMakie.Vec2f[(1, 0), (-1, 0), (0, 1), (0, -1)]
     CairoMakie.arrows2d!(
         ax,
-        xs,
-        ys,
-        us,
-        vs;
+        positions,
+        directions;
         shaftlength = 30,
         lengthscale = 1.0,
         tipcolor = :white,
