@@ -773,15 +773,19 @@ end
 
 # ── Output / plotting helpers ──────────────────────────────────────────────────
 
+"The distance in m between the two players' positions at each knot."
+function vehicle_separation(strategy)
+    n = min(length(strategy[1].xs), length(strategy[2].xs))
+    [sqrt(sum(abs2, strategy[1].xs[t][1:2] - strategy[2].xs[t][1:2])) for t in 1:n]
+end
+
 "Physical goal errors and minimum separation for the result table."
 function intersection_result_metrics(strategy;
     goal_position1, goal_position2,
 )
     goals = (goal_position1, goal_position2)
     goal = [sqrt(sum(abs2, strategy[i].xs[end][1:2] - goals[i])) for i in 1:2]
-    n = min(length(strategy[1].xs), length(strategy[2].xs))
-    min_sep = minimum(sqrt(sum(abs2, strategy[1].xs[t][1:2] - strategy[2].xs[t][1:2])) for t in 1:n)
-    (; goal, min_sep)
+    (; goal, min_sep = minimum(vehicle_separation(strategy)))
 end
 
 "Print every rho, including unsuccessful stages, in the overtake example's table style."
@@ -844,24 +848,16 @@ function build_intersection_dynamics(
 end
 
 function build_intersection_dynamics(
-    model::Unicycle;
+    model::Union{Unicycle, Bicycle};
     Δt = 0.5,
     state_dimension = 4,
     control_dimension = 2,
 )
-    residual(z, t) = unicycle_dynamics(z, t; Δt, state_dimension, control_dimension)
-    step(x, u, t) = unicycle_step(x, u; Δt)
-    (; model, residual, step, Δt, state_dimension, control_dimension)
-end
-
-function build_intersection_dynamics(
-    model::Bicycle;
-    Δt = 0.5,
-    state_dimension = 4,
-    control_dimension = 2,
-)
-    residual(z, t) = bicycle_dynamics(z, t; Δt, state_dimension, control_dimension)
-    step(x, u, t) = bicycle_step(x, u; Δt)
+    step(x, u, t) = model isa Unicycle ? unicycle_step(x, u; Δt) : bicycle_step(x, u; Δt)
+    function residual(z, t)
+        (; xs, us) = unflatten_trajectory(z, state_dimension, control_dimension)
+        xs[t + 1] - step(xs[t], us[t], t)
+    end
     (; model, residual, step, Δt, state_dimension, control_dimension)
 end
 
@@ -948,19 +944,7 @@ function sample_initial_state(
 end
 
 function sample_initial_state(
-    ::Unicycle,
-    base_initial_state,
-    state_dimension,
-    perturbation_scale,
-)
-    noise = rand(Uniform(-perturbation_scale, perturbation_scale), state_dimension)
-    initial_state = copy(base_initial_state)
-    initial_state[1:3] .+= noise[1:3] # perturb (px, py, speed) only
-    return initial_state
-end
-
-function sample_initial_state(
-    ::Bicycle,
+    ::Union{Unicycle, Bicycle},
     base_initial_state,
     state_dimension,
     perturbation_scale,

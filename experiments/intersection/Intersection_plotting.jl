@@ -173,9 +173,8 @@ report's separation style (gray line; `linestyle` tells trajectories apart, `lab
 a legend). Callers draw the collision-avoidance distance themselves.
 """
 function plot_vehicle_separation!(ax, profiles; timestep, linestyle = :solid, label = nothing)
-    n = min(length(profiles[1].xs), length(profiles[2].xs))
-    distances = [sqrt(sum(abs2, profiles[1].xs[t][1:2] - profiles[2].xs[t][1:2])) for t in 1:n]
-    CairoMakie.lines!(ax, (0:(n - 1)) .* timestep, distances;
+    distances = vehicle_separation(profiles)
+    CairoMakie.lines!(ax, (0:(length(distances) - 1)) .* timestep, distances;
         color = :gray30, linestyle, linewidth = 2, label)
 end
 

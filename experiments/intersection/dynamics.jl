@@ -14,25 +14,10 @@ function unflatten_trajectory(z, state_dimension, control_dimension)
 end
 
 """
-    unicycle_dynamics(z, t; Δt, state_dimension=4, control_dimension=2)
-
-Kinematic unicycle dynamics constraint (nonlinear).
+One forward Euler step of the kinematic unicycle.
 State: x = [x, y, v, ψ] (position, speed, heading)
 Control: u = [a, ω] (acceleration, yaw rate)
-
-Returns the dynamics residual: x_{t+1} - f(x_t, u_t)
 """
-function unicycle_dynamics(z, t; Δt, state_dimension = 4, control_dimension = 2)
-    (; xs, us) = unflatten_trajectory(z, state_dimension, control_dimension)
-    x_t = xs[t]
-    u_t = us[t]
-    x_tp1 = xs[t + 1]
-
-    x_pred = unicycle_step(x_t, u_t; Δt)
-
-    return x_tp1 - x_pred
-end
-
 function unicycle_step(x, u; Δt)
     _, _, v, ψ = x
     a, ω = u
@@ -46,26 +31,11 @@ function unicycle_step(x, u; Δt)
 end
 
 """
-    bicycle_dynamics(z, t; Δt, L=1.0, state_dimension=4, control_dimension=2)
-
-Kinematic bicycle dynamics constraint (nonlinear).
+One forward Euler step of the kinematic bicycle.
 State: x = [x, y, v, ψ] (position, speed, heading)
 Control: u = [a, δ] (acceleration, steering angle)
 L: wheelbase length
-
-Returns the dynamics residual: x_{t+1} - f(x_t, u_t)
 """
-function bicycle_dynamics(z, t; Δt, L = 1.0, state_dimension = 4, control_dimension = 2)
-    (; xs, us) = unflatten_trajectory(z, state_dimension, control_dimension)
-    x_t = xs[t]
-    u_t = us[t]
-    x_tp1 = xs[t + 1]
-
-    x_pred = bicycle_step(x_t, u_t; Δt, L)
-
-    return x_tp1 - x_pred
-end
-
 function bicycle_step(x, u; Δt, L = 1.0)
     _, _, v, ψ = x
     a, δ = u
