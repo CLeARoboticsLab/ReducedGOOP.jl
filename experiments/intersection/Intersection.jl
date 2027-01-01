@@ -3,23 +3,18 @@
 #
 #  julia --project=experiments -e 'include("experiments/intersection/Intersection.jl"); Intersection.demo()'
 #
-# Add plot_fig=false to skip plots. Each run gets a new folder, named by its start time unless you pass a run_id.
-# State [px,py,vx,vy], control [ax,ay]; default dt=0.2 s, 15 knots (2.8 s).
-# Fixed positions/goals: P1 (-6,-1)->(6,-1); P2 (1,-5)->(1,6).
-# Preferences, LOWEST -> HIGHEST: P1 control -> speed -> goal;
-#                               P2 control -> goal -> speed.
-# Speed levels minimize sum(preference_slack), with h+slack>=0 and slack>=0.
-# max_speed=3 caps forward velocity; min_speed=0.7 caps transverse velocity (both +/-).
-# Hard lanes: P1 |px|<=map_end, |py|<=lane_width; P2 swaps bounds. Rows /full width.
-# Hard collision separation is 1.3 m at knots 2:T; hard control bounds are +/-3 m/s^2 per component.
-# Warm rho chain: blue-first guess, then previous primals, preference slacks, lambda/psi.
-# Gamma/phi, solver slacks, relaxation variables, and eta restart at each rho.
-# Defaults: rho=1e-3,...,1e-8, max_inner_iters=500, tol=1e-5, linear_solver=:normal.
-# KKT convergence: ||K₀||/sqrt(m)<tol; inner convergence: ||K_ρ||/sqrt(m)<rho.
-# [solver exit] table reports residuals, goal errors, separation, and stop reasons.
-# Output: data/Intersection_open_loop/{debug|runs}/<run_id>/plots/.
-# One combined PDF per rho includes the trajectory, diagnostics, and warm start.
-# Edit get_setup for preferences/constraints, demo for scenario/options; JLD2 data is in data/problem/.
+# The demo's game: state [px, py, vx, vy] and control [ax, ay] at 15 knots, 0.2 s apart (2.8 s).
+# P1 drives along x from (-6, -1) to (6, -1), P2 along y from (1, -5) to (1, 6).
+# Preferences, lowest -> highest priority: P1 control -> speed -> goal; P2 control -> goal -> speed.
+#   Speed: at most max_speed = 3 m/s along the lane and min_speed = 0.7 m/s across it. A violation is a
+#   preference slack s >= 0 with h + s >= 0, and the preference minimizes the sum of the slacks.
+# Hard constraints: the lanes, 1.3 m between the vehicles from knot 2 on, and +/-3 m/s^2 per control component.
+#
+# Each rho starts from the trajectory, the preference slacks, λ and ψ of the rho before; the other multipliers
+# and slacks are rebuilt. A rho stops at ‖K_ρ‖/√m < rho, and the game counts as solved at ‖K₀‖/√m <= tol = 1e-5.
+#
+# Output: data/Intersection_open_loop/{debug|runs}/<run_id>/, a new folder named by the start time unless you pass a
+# run_id. plots/ has one report page per rho (none with plot_fig = false), data/problem/ the JLD2 files.
 
 module Intersection
 
@@ -27,7 +22,7 @@ using CairoMakie: CairoMakie
 using BlockArrays
 using JLD2, Distributions, Random
 using ReducedGOOP
-using Printf: @printf
+using Printf: @sprintf
 using TimerOutputs: @timeit, reset_timer!
 
 const TO = ReducedGOOP.TO
@@ -235,6 +230,14 @@ end
 
 # ── Experiment entry point ─────────────────────────────────────────────────────
 
+"""
+Solve one game for every ρ in `rho_schedule`, each from the result before it, and print one table row per ρ. The game
+starts at `initial_state1` and `initial_state2`, perturbed with `random_initial_state`, and the first solve at the
+yielding guess or, with `warmstart = :rollout`, at both vehicles coasting.
+
+Writes each ρ's solution, the run's settings and one report page per ρ to data/Intersection_open_loop/. A game that
+no ρ solves to `tol` is reported as failed; its solutions are saved as `..._failed.jld2` and plotted too.
+"""
 function demo(;
     map_end = 7.0,
     lane_width = 2.0,
@@ -263,387 +266,195 @@ function demo(;
     goal_position2 = [1.0, 6.0],
     warmstart = :yielding,
 )
-    reset_timer!(TO)
-    @timeit TO "experiment setup" Random.seed!(rng_seed)
-
-    # ── Settings ───────────────────────────────────────────────────────────────
-    dynamics_model = Intersection.PlanarDoubleIntegrator()
-    goop_version = :reduced
-    solver = ReducedGOOP.ProjectedLM()
-
-    # ── Problem parameters ─────────────────────────────────────────────────────
-    num_players = 2
-    num_instances = 1
-    perturbation_scale = 0.3
-
-    # ── Solver schedule ────────────────────────────────────────────────────────
     isempty(rho_schedule) && throw(ArgumentError("rho_schedule must not be empty"))
     all(ρ -> isfinite(ρ) && ρ > 0, rho_schedule) ||
         throw(ArgumentError("rho_schedule entries must be finite and positive"))
     warmstart in (:yielding, :rollout) ||
         throw(ArgumentError("warmstart must be :yielding or :rollout"))
+    reset_timer!(TO)
+    Random.seed!(rng_seed)
 
-    # ── Scenario ───────────────────────────────────────────────────────────────
-    # Planar double integrator: state = [px, py, vx, vy]
-    base_initial_state1 = Float64.(initial_state1)
-    base_initial_state2 = Float64.(initial_state2)
-    # Unicycle: state = [px, py, speed, heading] — uncomment to switch
-    # base_initial_state1 = [-6.0, -1.0, 0.0, 0.0]
-    # base_initial_state2 = [1.0, -6.0, 1.3, π/2]
-
-    obstacle_position = [0.25, 0.15]   # placeholder
-
-    # ── Build dynamics and problem ─────────────────────────────────────────────
-    state_dimension = 4
-    control_dimension = 2
-    Δt = time_step
+    num_players = 2
     control_bounds = (; lb = [-3.0, -3.0], ub = [3.0, 3.0])
-
-    dynamics = @timeit TO "dynamics construction" build_intersection_dynamics(
-        dynamics_model;
-        Δt,
-        state_dimension,
-        control_dimension,
+    perturbation_scale = 0.3
+    settings = (;
+        debug, rng_seed, planning_horizon, time_step, map_end, lane_width, collision_avoidance, control_bounds,
+        goal_position1, goal_position2, warmstart, random_initial_state, use_scalarized_baseline,
+        use_social_equilibrium_baseline, show_interactive_trajectory, rho_schedule, max_inner_iters, linear_solver,
+        plot_fig, eta_0, min_speed, max_speed, perturbation_scale,
     )
-
-    @timeit TO "problem setup" begin
-        (; problem) = get_setup(
-            num_players;
-            dynamics,
-            control_bounds,
-            planning_horizon,
-            collision_avoidance,
-            min_speed, max_speed,
-            map_end,
-            lane_width,
-            use_scalarized_baseline,
-            use_social_equilibrium_baseline,
-        )
-    end
-    @info "Building KKT system for $(goop_version) GOOP formulation and $(solver) solver..."
-    GOOP_kkt_system = @timeit TO "KKT construction" begin
-        ReducedGOOP.generate_slacked_scholtes_reduced_kkt_system(problem; codegen = :fast_differentiation)
-    end
-    m = GOOP_kkt_system.kkt_dimension
-    residual_scale = sqrt(m)
-    println("[Primal-Dual] KKT Dimension: ", m)
-    println("[Primal-Dual] variable Dimension: ", GOOP_kkt_system.variable_dimension)
-
-    dynamics_dimension = dynamics.state_dimension + dynamics.control_dimension
-    primal_dimension = dynamics_dimension * planning_horizon
-
-    # ── Per-instance solver ────────────────────────────────────────────────────
-    function solve_game_instance(θ; z₀, w₀, ρ)
-        options =
-            @timeit TO "solver options construction" ReducedGOOP.LMOptions(;
-                ρ_schedule = [Float64(ρ)],
-                max_inner_iters,
-                tol = tol * residual_scale,
-                tol_inner = ρ * residual_scale,
-                proj_eps = 1e-8,
-                linear_solver,
-                η = eta_0,
-                η_min = 1e-8,
-                η_max = 1e4,
-                gain_low = 0.25,
-                gain_high = 0.75,
-                η_tightening_rate = 1.2,
-                η_loosening_rate = 3.0,
-                record_convergence = true,
-                verbose,
-            )
-
-        @info "Solving game instance with $(solver)..."
-        elapsed_time = @elapsed begin
-            output = @timeit TO "solver invocation" ReducedGOOP.solve(
-                solver,
-                GOOP_kkt_system,
-                θ;
-                z₀ = w₀,
-                options,
-            )
-        end
-        stop_reason = solver_stop_reason(output, options; scale = residual_scale)
-        # ‖K₀‖ and η at each iterate a step was tried from, then at the returned one.
-        tried = eachindex(output.η_history)
-        norm_K₀_history = [output.norm_K₀_history[tried]; output.norm_K₀]
-        eta_history = [output.η_history; output.η]
-
-        strategies = @timeit TO "solution postprocessing" extract_player_strategies(
-            output.x,
-            num_players,
-            primal_dimension,
-            dynamics,
-        )
-
-        solution_dict = Dict(
-            "strategies" => strategies,
-            "warmstart_strategies" => extract_player_strategies(
-                z₀, num_players, primal_dimension, dynamics,
-            ),
-            "z" => output.x,
-            "w" => output.z,
-            "preference_slacks" => output.z[GOOP_kkt_system.preference_slack_dims],
-            "x" => output.x, # Primal compatibility for existing trajectory readers.
-            "solve_time_sec" => elapsed_time,
-            "norm_K₀" => output.norm_K₀,
-            "rms_K₀" => output.norm_K₀ / residual_scale,
-            "rho" => output.ρ,
-            "status" => output.status,
-            "termination_reason" => output.termination_reason,
-            "stop_reason" => stop_reason,
-            "norm_K_ρ" => output.norm_K_ρ,
-            "newton_steps" => output.newton_steps,
-            "norm_K₀_history" => norm_K₀_history,
-            "norm_K_ρ_history" => output.norm_K_ρ_history,
-            "eta_history" => eta_history,
-            "solver_options" => options,
-            "speed_constraint" => :component,
-        )
-
-        (; strategies, solution_dict, output)
-    end
-
-    # ── Output directories ─────────────────────────────────────────────────────
-    (;
-        run_dir,
-        problem_data_dir,
-        solution_data_dir,
-        plots_dir,
-    ) = @timeit TO "output directory setup" prepare_intersection_output_dirs(
-        run_id;
-        debug,
+    dynamics = build_intersection_dynamics(PlanarDoubleIntegrator(); Δt = time_step)
+    (; problem) = get_setup(
+        num_players;
+        dynamics,
+        control_bounds,
+        planning_horizon,
+        collision_avoidance,
+        min_speed,
+        max_speed,
+        map_end,
+        lane_width,
+        use_scalarized_baseline,
+        use_social_equilibrium_baseline,
     )
+    println("Building the reduced KKT system...")
+    kkt = @timeit TO "KKT construction" ReducedGOOP.generate_slacked_scholtes_reduced_kkt_system(
+        problem;
+        codegen = :fast_differentiation,
+    )
+    residual_scale = sqrt(kkt.kkt_dimension)
+    println("$(kkt.kkt_dimension) equations, $(kkt.variable_dimension) variables")
 
-    # ── Main solve loop ────────────────────────────────────────────────────────
-    instance_problem_data = Dict{String,Any}[]
-    stage_plots = NamedTuple[]
-    solved_attempts = 0
-    total_attempts = 0
-
-    while solved_attempts < num_instances
-        total_attempts += 1
-        initial_state1, initial_state2 = if random_initial_state
-            (
-                sample_initial_state(
-                    dynamics_model,
-                    base_initial_state1,
-                    dynamics.state_dimension,
-                    perturbation_scale,
-                ),
-                sample_initial_state(
-                    dynamics_model,
-                    base_initial_state2,
-                    dynamics.state_dimension,
-                    perturbation_scale,
-                ),
-            )
-        else
-            (copy(base_initial_state1), copy(base_initial_state2))
-        end
-
-        println(
-            "solved $(solved_attempts)/$(num_instances), attempt $(total_attempts), goop version $(goop_version): ",
-        )
-        println("initial_state1:", initial_state1)
-        println("goal_position1:", goal_position1)
-        println("initial_state2:", initial_state2)
-        println("goal_position2:", goal_position2)
-
-        (; θ1, θ2, θ) =
-            @timeit TO "instance parameter construction" build_instance_parameters(
-                initial_state1,
-                initial_state2,
-                goal_position1,
-                goal_position2,
-                obstacle_position,
-            )
-        (; warmstart_solution) = @timeit TO "warmstart construction" if warmstart == :yielding
-            build_yielding_warmstart(planning_horizon, dynamics,
-                initial_state1, initial_state2, goal_position1; min_speed, max_speed)
-        else
-            build_default_warmstart(planning_horizon, dynamics,
-                initial_state1, initial_state2)
-        end
-        rho_results = Pair{Float64,Any}[]
-        stage_warmstart = warmstart_solution
-        previous = nothing
-        solve_sequence_succeeded = false
-        instance_total_solve_time_sec = 0.0
-
-        for ρ in rho_schedule
-            # The rollout can violate collision avoidance. Initialize positive
-            # solver slacks even then, and retain λ/ψ for subsequent ρ stages,
-            # as in the robotic-arm example's warm-z+eq continuation.
-            w₀ = if isnothing(previous)
-                ReducedGOOP.initialize_scholtes!(
-                    zeros(GOOP_kkt_system.variable_dimension), GOOP_kkt_system, θ, stage_warmstart, ρ,
-                )
-            else
-                ReducedGOOP.warm_start(GOOP_kkt_system, θ, previous, ρ)
-            end
-            result = solve_game_instance(θ; z₀ = stage_warmstart, w₀, ρ)
-            push!(rho_results, Float64(ρ) => result)
-            instance_total_solve_time_sec += result.solution_dict["solve_time_sec"]
-            solve_sequence_succeeded |= result.solution_dict["status"] == :solved
-            # A coarse stage can miss the unperturbed KKT tolerance while still
-            # providing a useful start for a finer stage; continue the schedule.
-            previous = result.output
-            stage_warmstart = previous.x
-        end
-
-        print_intersection_results(rho_results;
-            instance = solved_attempts + 1, attempt = total_attempts,
-            residual_scale,
-            goal_position1, goal_position2,
-        )
-
-        if plot_fig
-            for (ρ, result) in rho_results
-                page = (;
-                    solution = result.solution_dict, rho = ρ,
-                    instance = solved_attempts + 1, attempt = total_attempts,
-                    warmstart_strategies = result.solution_dict["warmstart_strategies"],
-                    map_end, lane_width, θ1, θ2,
-                    goal_position1, goal_position2, min_speed, max_speed, collision_avoidance,
-                    dynamics_model, control_bounds, timestep = Δt, tol, residual_scale,
-                )
-                report_path = joinpath(plots_dir,
-                    "Intersection_instance_$(solved_attempts + 1)_rho$(ρ)_attempt_$(total_attempts).pdf")
-                push!(stage_plots, (; path = report_path, page))
-            end
-        end
-
-        if !solve_sequence_succeeded
-            failed_instance_idx = solved_attempts + 1
-            for (ρ, result) in rho_results
-                failed_suffix = "_attempt_$(total_attempts)_failed"
-                JLD2.save_object(
-                    joinpath(
-                        solution_data_dir,
-                        "solution_dict_instance_$(failed_instance_idx)_rho$(ρ)$(failed_suffix).jld2",
-                    ),
-                    result.solution_dict,
-                )
-            end
-            if !random_initial_state
-                println("solver failed for default initial states.")
-                break
-            end
-            continue
-        end
-
-        push!(
-            instance_problem_data,
-            Dict(
-                "attempt_idx" => total_attempts,
-                "initial_state1" => initial_state1,
-                "goal_position1" => goal_position1,
-                "initial_state2" => initial_state2,
-                "goal_position2" => goal_position2,
-                "total_solve_time_sec" => instance_total_solve_time_sec,
-            ),
-        )
-
-        solved_attempts += 1
-        println(
-            "instance $(solved_attempts) total solve time: $(round(instance_total_solve_time_sec; digits = 5)) sec",
-        )
-
-        @timeit TO "problem data save" begin
-            JLD2.save_object(
-                joinpath(
-                    problem_data_dir,
-                    "problem_data_instance_$(solved_attempts).jld2",
-                ),
-                instance_problem_data,
-            )
-        end
-
-        for (ρ, result) in rho_results
-            solution_dict = result.solution_dict
-            @timeit TO "solution data save" begin
-                JLD2.save_object(
-                    joinpath(
-                        solution_data_dir,
-                        "solution_dict_instance_$(solved_attempts)_rho$(ρ).jld2",
-                    ),
-                    solution_dict,
-                )
-            end
-        end
+    initial_states = map([initial_state1, initial_state2]) do initial_state
+        base = Float64.(initial_state)
+        random_initial_state || return base
+        sample_initial_state(dynamics.model, base, dynamics.state_dimension, perturbation_scale)
+    end
+    for (player, goal) in enumerate((goal_position1, goal_position2))
+        println("P$player: initial state $(initial_states[player]), goal $goal")
+    end
+    obstacle_position = [0.25, 0.15]
+    (; θ1, θ2, θ) =
+        build_instance_parameters(initial_states..., goal_position1, goal_position2, obstacle_position)
+    (; warmstart_solution) = if warmstart === :yielding
+        build_yielding_warmstart(planning_horizon, dynamics, initial_states..., goal_position1; min_speed, max_speed)
+    else
+        build_default_warmstart(planning_horizon, dynamics, initial_states...)
     end
 
-    @timeit TO "run metadata save" begin
-        JLD2.save_object(
-            joinpath(problem_data_dir, "run_metadata.jld2"),
-            Dict(
-                "run_id" => something(run_id, basename(run_dir)),
-                "debug" => debug,
-                "run_dir" => run_dir,
-                "rng_seed" => rng_seed,
-                "planning_horizon" => planning_horizon,
-                "time_step" => time_step,
-                "map_end" => map_end,
-                "lane_width" => lane_width,
-                "collision_avoidance" => collision_avoidance,
-                "control_bounds" => control_bounds,
-                "initial_state1" => base_initial_state1,
-                "initial_state2" => base_initial_state2,
-                "goal_position1" => goal_position1,
-                "goal_position2" => goal_position2,
-                "warmstart" => warmstart,
-                "dynamics_model" => dynamics_model isa PlanarDoubleIntegrator ? "planar_double_integrator" :
-                                    dynamics_model isa Unicycle ? "unicycle" : "bicycle",
-                "num_instances" => num_instances,
-                "random_initial_state" => random_initial_state,
-                "use_scalarized_baseline" => use_scalarized_baseline,
-                "use_social_equilibrium_baseline" => use_social_equilibrium_baseline,
-                "show_interactive_trajectory" => show_interactive_trajectory,
-                "solver" => "ProjectedLM",
-                "complementarity" => "scholtes",
-                "rho_schedule" => rho_schedule,
-                "max_inner_iters" => max_inner_iters,
-                "linear_solver" => linear_solver,
-                "tol_per_equation" => tol,
-                "plot_fig" => plot_fig,
-                "eta_0" => eta_0,
-                "eta_schedule" => true,
-                "tightening_rate" => 1.2,
-                "loosening_rate" => 3.0,
-                "min_speed" => min_speed,
-                "max_speed" => max_speed,
-                "speed_constraint" => :component,
-                "velocity_min" => [player_speed_bounds(i; min_speed, max_speed).lower for i in 1:num_players],
-                "velocity_max" => [player_speed_bounds(i; min_speed, max_speed).upper for i in 1:num_players],
-                "velocity_scale" => [2 .* player_speed_bounds(i; min_speed, max_speed).upper for i in 1:num_players],
-                "perturbation_scale" => perturbation_scale,
-            ),
+    η_tightening_rate, η_loosening_rate = 1.2, 3.0
+    stage_options = map(rho_schedule) do ρ
+        ReducedGOOP.LMOptions(;
+            ρ_schedule = [Float64(ρ)],
+            max_inner_iters,
+            tol = tol * residual_scale,
+            tol_inner = ρ * residual_scale,
+            proj_eps = 1e-8,
+            linear_solver,
+            η = eta_0,
+            η_min = 1e-8,
+            η_max = 1e4,
+            gain_low = 0.25,
+            gain_high = 0.75,
+            η_tightening_rate,
+            η_loosening_rate,
+            record_convergence = true,
+            verbose,
         )
     end
+    strategies(z) = extract_player_strategies(z, num_players, length(z) ÷ num_players, dynamics)
+    print_kkt_header("Intersection demo | reduced KKT | projected LM"; KKT_TABLE...)
+    (; stages, outputs, validation) = @timeit TO "solves" solve_stages(
+        kkt, problem, θ, rho_schedule;
+        method = ReducedGOOP.ProjectedLM(),
+        start = ReducedGOOP.initialize_scholtes!(
+            zeros(kkt.variable_dimension), kkt, θ, warmstart_solution, first(rho_schedule),
+        ),
+        stage_options,
+        reset_at = rho_schedule,
+        tol,
+        scale = residual_scale,
+        columns = z -> trajectory_columns(strategies(z); goal_position1, goal_position2),
+    )
+    solved = validation.accepted
+    println(solved ? "\nSolved: ‖K₀‖/√m = $(compact(validation.rms_K₀)) <= $(compact(tol))." :
+            "\nFAILED: the lowest ‖K₀‖/√m = $(compact(validation.rms_K₀)) > $(compact(tol)).")
 
-    # Save solve data and metadata before rendering, so a plotting error cannot lose them.
-    for (; path, page) in stage_plots
-        @timeit TO "combined stage plotting" save_figure(path, intersection_report_figure(page))
-        println("saved combined stage plot: ", path)
-        if show_interactive_trajectory
-            plot_intersection_trajectories_interactive(;
-                map_end = page.map_end, lane_width = page.lane_width,
-                strategy = page.solution["strategies"], θ1 = page.θ1, θ2 = page.θ2,
-                goal_position1 = page.goal_position1, goal_position2 = page.goal_position2,
-                collision_avoidance = page.collision_avoidance,
-                speed_limit = nothing, display_figure = false,
-                save_path = replace(path, ".pdf" => ".html"),
-            )
-        end
+    solutions = map(stages, outputs, stage_options) do stage, output, options
+        warmstart_strategies = strategies(stage.initial[kkt.primal_dims])
+        solution_record(stage, output, options, kkt; strategies = strategies(output.x), warmstart_strategies)
     end
+    (; run_dir, problem_data_dir, solution_data_dir, plots_dir) = prepare_intersection_output_dirs(run_id; debug)
+    for (ρ, solution) in zip(rho_schedule, solutions)
+        suffix = solved ? "" : "_attempt_1_failed"
+        JLD2.save_object(joinpath(solution_data_dir, "solution_dict_instance_1_rho$(ρ)$(suffix).jld2"), solution)
+    end
+    if solved
+        instance = Dict(
+            "attempt_idx" => 1,
+            "initial_state1" => initial_states[1],
+            "goal_position1" => goal_position1,
+            "initial_state2" => initial_states[2],
+            "goal_position2" => goal_position2,
+            "total_solve_time_sec" => sum(solution["solve_time_sec"] for solution in solutions),
+        )
+        JLD2.save_object(joinpath(problem_data_dir, "problem_data_instance_1.jld2"), [instance])
+    end
+    speed_bounds = [player_speed_bounds(player; min_speed, max_speed) for player in 1:num_players]
+    metadata = Dict(
+        (string(name) => value for (name, value) in pairs(settings))...,
+        "run_id" => something(run_id, basename(run_dir)),
+        "run_dir" => run_dir,
+        "initial_state1" => Float64.(initial_state1),
+        "initial_state2" => Float64.(initial_state2),
+        "dynamics_model" => "planar_double_integrator",
+        "num_instances" => 1,
+        "solver" => "ProjectedLM",
+        "complementarity" => "scholtes",
+        "tol_per_equation" => tol,
+        "eta_schedule" => true,
+        "tightening_rate" => η_tightening_rate,
+        "loosening_rate" => η_loosening_rate,
+        "speed_constraint" => :component,
+        "velocity_min" => [bounds.lower for bounds in speed_bounds],
+        "velocity_max" => [bounds.upper for bounds in speed_bounds],
+        "velocity_scale" => [2 .* bounds.upper for bounds in speed_bounds],
+    )
+    JLD2.save_object(joinpath(problem_data_dir, "run_metadata.jld2"), metadata)
+
+    # Plot only after everything is saved, so a plotting error cannot lose the run.
+    plot_fig && plot_demo(plots_dir, solutions, settings; θ1, θ2, dynamics_model = dynamics.model, tol, residual_scale)
 
     println("\nTiming summary:")
     show(TO)
     println()
 end
 
-# ── Output / plotting helpers ──────────────────────────────────────────────────
+"One report page per ρ in `plots_dir`, and with show_interactive_trajectory an HTML view of each trajectory."
+function plot_demo(plots_dir, solutions, settings; θ1, θ2, dynamics_model, tol, residual_scale)
+    (; map_end, lane_width, goal_position1, goal_position2, collision_avoidance) = settings
+    for (ρ, solution) in zip(settings.rho_schedule, solutions)
+        page = (; settings..., solution, rho = ρ, dynamics_model, timestep = settings.time_step, tol, residual_scale)
+        path = joinpath(plots_dir, "Intersection_instance_1_rho$(ρ)_attempt_1.pdf")
+        @timeit TO "plots" save_figure(path, intersection_report_figure(page))
+        println("Saved the report page: $path")
+        settings.show_interactive_trajectory && plot_intersection_trajectories_interactive(;
+            strategy = solution["strategies"], θ1, θ2, map_end, lane_width, goal_position1, goal_position2,
+            collision_avoidance, speed_limit = nothing, display_figure = false,
+            save_path = replace(path, ".pdf" => ".html"),
+        )
+    end
+end
+
+"What a demo run saves of one ρ: the strategies it reached and started from, the iterate, and the solver's outcome."
+function solution_record(stage, output, options, kkt; strategies, warmstart_strategies)
+    residual_scale = sqrt(kkt.kkt_dimension)
+    tried = eachindex(output.η_history) # the iterates a step was tried from; the returned one follows
+    Dict(
+        "strategies" => strategies,
+        "warmstart_strategies" => warmstart_strategies,
+        "z" => output.x,
+        "w" => output.z,
+        "preference_slacks" => output.z[kkt.preference_slack_dims],
+        "x" => output.x,
+        "solve_time_sec" => stage.wall_seconds,
+        "norm_K₀" => output.norm_K₀,
+        "rms_K₀" => output.norm_K₀ / residual_scale,
+        "rho" => output.ρ,
+        "status" => output.status,
+        "termination_reason" => output.termination_reason,
+        "stop_reason" => solver_stop_reason(output, options; scale = residual_scale),
+        "norm_K_ρ" => output.norm_K_ρ,
+        "newton_steps" => output.newton_steps,
+        "norm_K₀_history" => [output.norm_K₀_history[tried]; output.norm_K₀],
+        "norm_K_ρ_history" => output.norm_K_ρ_history,
+        "eta_history" => [output.η_history; output.η],
+        "solver_options" => options,
+        "speed_constraint" => :component,
+    )
+end
+
+# ── Output helpers ─────────────────────────────────────────────────────────────
 
 "The distance in m between the two players' positions at each knot."
 function vehicle_separation(strategy)
@@ -651,38 +462,18 @@ function vehicle_separation(strategy)
     [sqrt(sum(abs2, strategy[1].xs[t][1:2] - strategy[2].xs[t][1:2])) for t in 1:n]
 end
 
-"Physical goal errors and minimum separation for the result table."
-function intersection_result_metrics(strategy;
-    goal_position1, goal_position2,
+"What print_kkt_header needs for this game's tables, whose own columns come from trajectory_columns."
+const KKT_TABLE = (;
+    note = "Residuals are scaled, ‖·‖/√m; K₀ min/max are its smallest and largest unscaled rows; goal errors and minimum separation in m.",
+    scaling = "/√m",
+    columns = @sprintf("%8s %8s %8s", "goal1", "goal2", "min_sep"),
 )
-    goals = (goal_position1, goal_position2)
-    goal = [sqrt(sum(abs2, strategy[i].xs[end][1:2] - goals[i])) for i in 1:2]
-    (; goal, min_sep = minimum(vehicle_separation(strategy)))
-end
 
-"Print every rho, including unsuccessful stages, in the overtake example's table style."
-function print_intersection_results(rho_results; instance, attempt, residual_scale,
-    goal_position1, goal_position2,
-    io = stdout,
-)
-    println(io, "\n[solver exit] instance $(instance), attempt $(attempt): warm rho chain")
-    println(io, "Residuals /√m; goal errors and minimum separation in m.")
-    @printf(io, "%-9s %-7s %6s %8s %12s %12s %8s %8s %8s  %s\n",
-        "rho", "status", "steps", "time_s", "‖K_ρ‖/√m", "‖K₀‖/√m",
-        "goal1", "goal2", "min_sep", "stop")
-    for (ρ, result) in rho_results
-        row = result.solution_dict
-        metrics = intersection_result_metrics(row["strategies"];
-            goal_position1, goal_position2,
-        )
-        @printf(io, "%-9.0e %-7s %6d %8.3f %12.2e %12.2e %8.3f %8.3f %8.3f  %s\n",
-            ρ, string(row["status"]), row["newton_steps"], row["solve_time_sec"],
-            row["norm_K_ρ"] / residual_scale, row["norm_K₀"] / residual_scale,
-            metrics.goal...,
-            metrics.min_sep, row["stop_reason"])
-    end
-    println(io)
-    return nothing
+"A trajectory's goal errors and minimum separation, for the tables of ρ stages."
+function trajectory_columns(strategy; goal_position1, goal_position2)
+    goal_errors =
+        [sqrt(sum(abs2, strategy[i].xs[end][1:2] - goal)) for (i, goal) in enumerate((goal_position1, goal_position2))]
+    @sprintf("%8.3f %8.3f %8.3f", goal_errors..., minimum(vehicle_separation(strategy)))
 end
 
 "The run's folders. `run_id` names the run's own folder, and `nothing` makes a new one named by the start time."

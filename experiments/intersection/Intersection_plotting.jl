@@ -46,11 +46,11 @@ end
 "One report page: trajectories above the state, control, and solver diagnostics."
 function intersection_report_figure(page)
     row = page.solution
-    strategy, warm = row["strategies"], page.warmstart_strategies
+    strategy, warm = row["strategies"], row["warmstart_strategies"]
     fig = serif_figure(size = (1600, 1700), fontsize = 20, figure_padding = 30)
     status = row["status"]
     CairoMakie.Label(fig[1, 1:3],
-        "Intersection | instance $(page.instance), attempt $(page.attempt) | rho=$(page.rho) | $(status)";
+        "Intersection | rho=$(page.rho) | $(status)";
         fontsize = 26, color = status == :solved ? :darkgreen : :firebrick)
     error_text = round(row["rms_K₀"]; sigdigits = 4)
     CairoMakie.Label(fig[2, 1:3],

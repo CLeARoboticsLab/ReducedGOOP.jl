@@ -98,8 +98,8 @@ Prints a table row per stage; `columns(z)` gives the study's own part of it for 
 divided by `scale` before they are printed and compared with `tol`. Every ρ is solved, whatever the stages before it
 reached; only with `stop_at_failed_step` does a failed factorization or step end the solve, which then keeps that stage.
 
-Returns `(; stages, best_stage, solution, output, validation)`: the record of every stage, the index of the best one,
-its iterate, the solver's result there, and validate_solution of it.
+Returns `(; stages, outputs, best_stage, solution, output, validation)`: the record and the solver's result of every
+stage, the index of the best one, its iterate, the solver's result there, and validate_solution of it.
 """
 function solve_stages(
     kkt, problem, θ, ρ_schedule;
@@ -107,7 +107,7 @@ function solve_stages(
     exclude_gc=false, stop_at_failed_step=false, solve_keywords...,
 )
     r, k₀ = zeros(kkt.kkt_dimension), zeros(kkt.kkt_dimension)
-    stages = Any[]
+    stages, outputs = Any[], Any[]
     initial, previous, best = start, nothing, nothing
     for (ρ, options) in zip(ρ_schedule, stage_options)
         if !isnothing(previous)
@@ -124,6 +124,7 @@ function solve_stages(
         (; final, timed) = solve_one_stage(method, kkt, θ, initial; options, solve_keywords...)
         output = timed.value
         push!(stages, stage_record(; ρ, parameter, timed, initial, final, exclude_gc))
+        push!(outputs, output)
         kkt.K_ρ!(r, final; θ, ρ)
         kkt.K₀!(k₀, final; θ)
         print_kkt_stage(
@@ -157,7 +158,7 @@ function solve_stages(
         sign_violation=max(0.0, -minimum(final[kkt.nonnegative_dims]; init=Inf)),
         tol,
     )
-    (; stages, best_stage=best.stage, solution=copy(final), best.output, validation)
+    (; stages, outputs, best_stage=best.stage, solution=copy(final), best.output, validation)
 end
 
 """

@@ -905,22 +905,12 @@ function complete_verdict(formulation, mode, result, metrics, category, settings
     "→ $name accepted after $tries at $stage: ‖K₀‖/√m = $k₀ ≤ $tol; $range; $moved"
 end
 
-"What print_kkt_header needs for this study's tables, whose own columns come from trajectory_columns."
-const KKT_TABLE = (;
-    note="Residuals are scaled, ‖·‖/√m; K₀ min/max are its smallest and largest unscaled rows; goal errors and minimum separation in m.",
-    scaling="/√m",
-    columns=@sprintf("%8s %8s %8s", "goal1", "goal2", "min_sep"),
-)
-
 "A trajectory's goal errors and minimum separation, for the tables of ρ stages."
-function trajectory_columns(physical, settings)
-    metrics = Intersection.intersection_result_metrics(
-        player_strategies(physical, settings);
-        settings.goal_position1,
-        settings.goal_position2,
-    )
-    @sprintf("%8.3f %8.3f %8.3f", metrics.goal..., metrics.min_sep)
-end
+trajectory_columns(physical, settings) = Intersection.trajectory_columns(
+    player_strategies(physical, settings);
+    settings.goal_position1,
+    settings.goal_position2,
+)
 
 "The solver and its linear solver, which the study's one setting `linear_solver` names together."
 function solver_settings(settings)
@@ -994,7 +984,7 @@ function solve_reduced(reduced_kkt, problem, θ, initial_guess, settings; worksp
     for (attempt, overrides) in enumerate([[(;)]; collect(get(settings, :retries, ()))])
         attempt_settings = merge(settings, overrides)
         label = attempt == 1 ? context : "$context | CLM retry $(attempt - 1)"
-        print_kkt_header("$label | reduced KKT | $(solver_label(attempt_settings))"; KKT_TABLE..., io)
+        print_kkt_header("$label | reduced KKT | $(solver_label(attempt_settings))"; Intersection.KKT_TABLE..., io)
         (; rho_schedule, tol, s_floor) = attempt_settings
         start = ReducedGOOP.initialize_scholtes!(
             zeros(reduced_kkt.variable_dimension), reduced_kkt, θ, initial_guess, first(rho_schedule); s_floor,
@@ -1210,7 +1200,7 @@ function solve_complete(
             attempt == 2 ? "retry (first try rejected)" : "retry $(attempt - 1) (earlier tries rejected)"
         print_kkt_header(
             "$context | complete :$(formulation.name), :$(mode.name) mode | $try_label: $(solver_label(attempt_settings))";
-            KKT_TABLE...,
+            Intersection.KKT_TABLE...,
             io,
         )
         (; rho_schedule) = attempt_settings
