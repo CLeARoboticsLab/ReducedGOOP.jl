@@ -3,7 +3,7 @@
 #
 #  julia --project=experiments -e 'include("experiments/intersection/Intersection.jl"); Intersection.demo()'
 #
-# Add plot_fig=false to skip plots; use a new run_id for each experiment.
+# Add plot_fig=false to skip plots. Each run gets a new folder, named by its start time unless you pass a run_id.
 # State [px,py,vx,vy], control [ax,ay]; default dt=0.2 s, 15 knots (2.8 s).
 # Fixed positions/goals: P1 (-6,-1)->(6,-1); P2 (1,-5)->(1,6).
 # Preferences, LOWEST -> HIGHEST: P1 control -> speed -> goal;
@@ -40,6 +40,7 @@ struct Bicycle <: DynamicsModel end
 
 include(joinpath(@__DIR__, "Intersection_plotting.jl"))
 include(joinpath(@__DIR__, "dynamics.jl"))
+include(joinpath(@__DIR__, "..", "common", "runs.jl"))
 include(joinpath(@__DIR__, "..", "common", "solves.jl"))
 
 # ── Problem definition ─────────────────────────────────────────────────────────
@@ -362,7 +363,7 @@ function demo(;
     rng_seed = 123,
     random_initial_state = false,
     debug = false,
-    run_id = "blue_first_yielding_fixed",
+    run_id = nothing,
     use_scalarized_baseline = false,
     use_social_equilibrium_baseline = false,
     show_interactive_trajectory = false,
@@ -707,7 +708,7 @@ function demo(;
         JLD2.save_object(
             joinpath(problem_data_dir, "run_metadata.jld2"),
             Dict(
-                "run_id" => run_id,
+                "run_id" => something(run_id, basename(run_dir)),
                 "debug" => debug,
                 "run_dir" => run_dir,
                 "rng_seed" => rng_seed,
@@ -813,12 +814,10 @@ function print_intersection_results(rho_results; instance, attempt, residual_sca
     return nothing
 end
 
+"The run's folders. `run_id` names the run's own folder, and `nothing` makes a new one named by the start time."
 function prepare_intersection_output_dirs(run_id; debug)
-    run_dir = if debug
-        joinpath("data", "Intersection_open_loop", "debug", run_id)
-    else
-        joinpath("data", "Intersection_open_loop", "runs", run_id)
-    end
+    output_dir = joinpath("data", "Intersection_open_loop", debug ? "debug" : "runs")
+    run_dir = isnothing(run_id) ? run_directory(output_dir) : joinpath(output_dir, run_id)
 
     data_dir = joinpath(run_dir, "data")
     problem_data_dir = joinpath(data_dir, "problem")
