@@ -88,13 +88,6 @@ function level_objective(kind, data, z)
     exp(t) + exp(-t)
 end
 
-"""
-D(z), what the innermost objective depends on: R_K z ∈ R² (:quadratic) or [v_Kᵀz] ∈ R¹ (:cosh).
-J_k(z) = ½‖R_k z + p_k‖² = ½ zᵀQ_k z + q_kᵀz + ½‖p_k‖², with Q_k = R_kᵀR_k and q_k = R_kᵀp_k.
-R_k has 2 rows (layout R = (2, N·n) in parameter_layout), so Q_k has rank 2. 
-"""
-innermost_image(kind, data, z) = kind === :quadratic ? data.R * z : [dot(data.v, z)]
-
 "The innermost objective's unconstrained optimum of D: −p_K (:quadratic) or [s_K] (:cosh)."
 innermost_target(kind, data) = kind === :quadratic ? -data.p : [data.s]
 
@@ -121,12 +114,6 @@ function parameter_layout(class, num_levels, settings)
         class.constraint_type === :linear ? (; W=(inequality_dimension, d), c=(inequality_dimension,)) :
         (; C=(inequality_dimension, d), r=(inequality_dimension,))
     (; levels=level_shapes, H=(equality_dimension, n), b=(equality_dimension,), inequality=inequality_shapes)
-end
-
-"Number of θ entries per player."
-function layout_length(layout)
-    groups = [layout.levels; (; layout.H, layout.b); layout.inequality]
-    sum(prod(shape) for group in groups for shape in values(group); init=0)
 end
 
 "A player's data from its θ block, as (; levels, H, b, inequality); the inverse of flatten_parameters."
@@ -157,7 +144,8 @@ function get_setup(class, num_levels, settings)
     (; num_players, primal_dimension) = settings
     layout = parameter_layout(class, num_levels, settings)
     primal_dims = fill(primal_dimension, num_players)
-    parameter_dims = fill(layout_length(layout), num_players)
+    groups = [layout.levels; (; layout.H, layout.b); layout.inequality]
+    parameter_dims = fill(sum(prod(shape) for group in groups for shape in values(group)), num_players)
     dummy_primals = BlockArray(zeros(sum(primal_dims)), primal_dims)
     dummy_parameters = BlockArray(zeros(sum(parameter_dims)), parameter_dims)
     data(θ; player) = unflatten_parameters(θ[Block(player)], layout)
@@ -175,7 +163,8 @@ function get_setup(class, num_levels, settings)
     inequality_constraints = [
         function (z, θ)
             (; levels, inequality) = data(θ; player)
-            D = innermost_image(class.levels(num_levels, num_levels), levels[num_levels], z)
+            innermost = levels[num_levels]
+            D = class.levels(num_levels, num_levels) === :quadratic ? innermost.R * z : [dot(innermost.v, z)]
             inequality_values(class.constraint_type, inequality, D)
         end for player in 1:num_players
     ]
@@ -623,9 +612,6 @@ instance_rng(class, num_levels, settings) =
 "Player `player`'s own columns of z."
 own_columns(player, settings) = ((player-1)*settings.primal_dimension+1):(player*settings.primal_dimension)
 
-"Rows a level contributes to its player's own rows: R (:quadratic) 2, v (:cosh) 1, :norm none."
-level_rows(kind) = kind === :quadratic ? 2 : kind === :cosh ? 1 : 0
-
 """
 `num_rows` own-column rows of one player, N(0, 1/n) for `own_blocks = :gaussian`, so their norms are
 ≈ 1. For :orthogonal, the first min(num_rows, n) are instead the rows of a random orthogonal matrix,
@@ -671,14 +657,15 @@ function sample_instances(rng, class, num_levels, settings)
     layout = parameter_layout(class, num_levels, settings)
     kinds = [class.levels(k, num_levels) for k in 1:num_levels]
     innermost = kinds[num_levels]
+    num_rows(kind) = kind === :quadratic ? 2 : kind === :cosh ? 1 : 0
     map(1:settings.num_instances) do _
         players = map(1:num_players) do player
-            own = Iterators.Stateful(eachrow(own_rows(rng, equality_dimension + sum(level_rows, kinds), settings)))
+            own = Iterators.Stateful(eachrow(own_rows(rng, equality_dimension + sum(num_rows, kinds), settings)))
             next_own(count) = permutedims(reduce(hcat, Iterators.take(own, count); init=zeros(primal_dimension, 0)))
             H = coupled_rows(rng, next_own(equality_dimension), player, settings)
             rank(H[:, own_columns(player, settings)]) == equality_dimension ||
                 error("player $player: own block of H is rank deficient")
-            levels = reverse([sample_level(rng, kinds[k], next_own(level_rows(kinds[k])), player, settings) for k in num_levels:-1:1])
+            levels = reverse([sample_level(rng, kinds[k], next_own(num_rows(kinds[k])), player, settings) for k in num_levels:-1:1])
             levels[num_levels] = redraw_target(rng, innermost, levels[num_levels], settings)
             b = randn(rng, equality_dimension)
             target = innermost_target(innermost, levels[num_levels])
@@ -885,8 +872,8 @@ function solve_verdict(name, result, settings)
     "→ $name REJECTED: best ‖K₀‖₂ = $k₀ ($stage) > ε₀ = $ε₀; $range."
 end
 
-"Pass counts, one line per class and K, then a key: printed at the end of a run."
-function pass_count_lines(results, settings)
+"Final console summary: the pass counts, one line per class and K, then a key."
+function print_final_summary(results, settings; io=stdout)
     lines = [@sprintf("%-13s %2s %8s %9s %9s %9s %11s", "class", "K", "reduced", "complete", "both", "same z", "max ‖Δz‖₂")]
     for class_name in settings.objective_classes, num_levels in levels_for(settings.num_levels, class_name)
         rows = filter(r -> r.class === class_name && r.num_levels == num_levels, results)
@@ -922,13 +909,8 @@ function pass_count_lines(results, settings)
         "reduced, complete: accepted / trials; both: trials where both were accepted; same z: of those,",
         "‖z_complete − z_reduced‖₂ ≤ same_solution_tol = $(compact(settings.same_solution_tol)).",
     )
-    lines
-end
-
-"Final console summary: the pass counts."
-function print_final_summary(results, settings; io=stdout)
     println(io, "\n[final summary] Pass counts")
-    foreach(line -> println(io, line), pass_count_lines(results, settings))
+    foreach(line -> println(io, line), lines)
     flush(io)
     nothing
 end

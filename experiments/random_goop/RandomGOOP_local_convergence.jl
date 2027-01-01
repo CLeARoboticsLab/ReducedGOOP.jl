@@ -52,7 +52,7 @@ default_settings() = (;
     rhos=[1.0, 0.1],                       # the stages; the first stages of the study's rho_schedule
     # One instance per class: its K and its trial number in the study.
     instances=(; quadratic=(; num_levels=6, trial=2), nonquadratic=(; num_levels=6, trial=2)),
-    seed=1,                                # the starts' random stream (start_rng)
+    seed=1,                                # the starts' random stream
     tol_inner=1e-11,                       # a run stops at ‖K_ρ‖₂ < tol_inner
     max_inner_iters=1000,                  # t_max
     study_overrides=(;),
@@ -67,12 +67,6 @@ function validated_settings(overrides)
         error("rhos must be the first stages of the study's rho_schedule, $(study.rho_schedule)")
     (; settings, study)
 end
-
-"""
-Reuse the original ρ = 1 stream (+10) at every ρ. Both systems also draw the same primal-only offsets.
-"""
-start_rng(settings, class_index, mode) =
-    Xoshiro(settings.seed + 1000class_index + 10 + findfirst(==(mode), (:primal_only, :whole_iterate)))
 
 """
 Draw offsets δ uniformly from the ball of `radius`. Use z_k + δ_k on unrestricted coordinates and
@@ -164,7 +158,8 @@ function run(; overrides=(;))
                 kkt.K_ρ!(residual, center; θ, ρ)
                 push!(center_rows, (class.name, num_levels, system, ρ, kkt.variable_dimension, length(kkt.primal_dims), norm(residual)))
                 for mode in settings.modes
-                    rng = start_rng(settings, class_index, mode)
+                    # The same stream at every ρ and for both systems, which so draw the same primal-only offsets.
+                    rng = Xoshiro(settings.seed + 1000class_index + 10 + findfirst(==(mode), (:primal_only, :whole_iterate)))
                     starts = starts_around(formulation, center, mode, settings, study, rng)
                     # A run is accepted when it reaches ‖K_ρ‖₂ < tol_inner; solve_multi keeps those, with their
                     # starts, and merges their primal points.
