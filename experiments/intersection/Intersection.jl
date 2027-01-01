@@ -713,7 +713,8 @@ function demo(;
                 "goal_position1" => goal_position1,
                 "goal_position2" => goal_position2,
                 "warmstart" => warmstart,
-                "dynamics_model" => dynamics_model_name(dynamics_model),
+                "dynamics_model" => dynamics_model isa PlanarDoubleIntegrator ? "planar_double_integrator" :
+                                    dynamics_model isa Unicycle ? "unicycle" : "bicycle",
                 "num_instances" => num_instances,
                 "random_initial_state" => random_initial_state,
                 "use_scalarized_baseline" => use_scalarized_baseline,
@@ -829,6 +830,7 @@ function build_intersection_dynamics(
 )
     state_dimension == 4 || error("PlanarDoubleIntegrator expects a 4D state.")
     control_dimension == 2 || error("PlanarDoubleIntegrator expects a 2D control input.")
+    Δt > 0 || error("PlanarDoubleIntegrator expects a positive time step.")
 
     residual(z, t) =
         planar_double_integrator(z, t; Δt, state_dimension, control_dimension)
@@ -848,18 +850,6 @@ function build_intersection_dynamics(
         xs[t + 1] - step(xs[t], us[t], t)
     end
     (; model, residual, step, Δt, state_dimension, control_dimension)
-end
-
-function dynamics_model_name(::PlanarDoubleIntegrator)
-    "planar_double_integrator"
-end
-
-function dynamics_model_name(::Unicycle)
-    "unicycle"
-end
-
-function dynamics_model_name(::Bicycle)
-    "bicycle"
 end
 
 "Forward cap max_speed and transverse cap min_speed; component order is [vx, vy]."
@@ -982,31 +972,25 @@ function build_instance_parameters(
     (; θ1, θ2, θ = [θ1..., θ2...])
 end
 
+"Both vehicles coast from their initial states with zero control."
 function build_default_warmstart(
     planning_horizon,
     dynamics,
     initial_state1,
     initial_state2,
 )
-    player1_warmstart = build_constant_control_warmstart(
-        planning_horizon,
-        dynamics,
-        initial_state1,
-        [0.0, 0.0],
-    )
+    length(initial_state1) == length(initial_state2) == dynamics.state_dimension ||
+        error("Initial state dimension mismatch.")
+    us = [zeros(dynamics.control_dimension) for _ in 1:planning_horizon]
+    warmstart_x = map([initial_state1, initial_state2]) do initial_state
+        xs = [collect(initial_state)]
+        for t in 1:(planning_horizon - 1)
+            push!(xs, dynamics.step(xs[t], us[t], t))
+        end
+        xs
+    end
 
-    player2_warmstart = build_constant_control_warmstart(
-        planning_horizon,
-        dynamics,
-        initial_state2,
-        [0.0, 0.0],
-    )
-
-    warmstart_solution = flatten_warmstart_solution(
-        planning_horizon,
-        [player1_warmstart.xs, player2_warmstart.xs],
-        [player1_warmstart.us, player2_warmstart.us],
-    )
+    warmstart_solution = flatten_warmstart_solution(planning_horizon, warmstart_x, [us, us])
     (; warmstart_solution)
 end
 
@@ -1021,7 +1005,7 @@ function build_yielding_warmstart(T, dynamics, initial_state1, initial_state2,
     dynamics.model isa PlanarDoubleIntegrator ||
         throw(ArgumentError("The yielding warm start requires PlanarDoubleIntegrator"))
     player_speed_bounds(1; min_speed, max_speed)
-    dt = infer_planar_di_timestep(dynamics)
+    dt = dynamics.Δt
     # An early speed pulse places blue ahead in the initial guess. Normalize its
     # area using the double integrator's trapezoidal position update to reach the goal.
     weights = [exp(-((dt * (t - 1) - 0.5) / 0.4)^2) for t in 1:T]
@@ -1043,36 +1027,6 @@ function build_yielding_warmstart(T, dynamics, initial_state1, initial_state2,
     (; warmstart_solution = flatten_warmstart_solution(T, [p1.xs, p2.xs], [p1.us, p2.us]))
 end
 
-function infer_planar_di_timestep(dynamics)
-    x0 = [0.0, 0.0, 0.0, 0.0]
-    u_unit_y = [0.0, 1.0]
-    x1 = dynamics.step(x0, u_unit_y, 1)
-    dt = x1[4]
-    dt <= 0.0 && error("Failed to infer planar double-integrator timestep from dynamics.")
-    dt
-end
-
-function build_constant_control_warmstart(
-    planning_horizon,
-    dynamics,
-    initial_state,
-    constant_control,
-)
-    length(initial_state) == dynamics.state_dimension ||
-        error("Initial state dimension mismatch.")
-    length(constant_control) == dynamics.control_dimension ||
-        error("Control dimension mismatch.")
-
-    xs = [collect(initial_state)]
-    us = [collect(constant_control)]
-    for t in 1:(planning_horizon - 1)
-        push!(xs, dynamics.step(xs[t], us[1], t))
-        push!(us, copy(us[1]))
-    end
-    us[end] = zeros(dynamics.control_dimension)
-    (; xs, us)
-end
-
 function build_planar_di_speed_profile_warmstart(
     planning_horizon,
     dynamics,
@@ -1089,7 +1043,7 @@ function build_planar_di_speed_profile_warmstart(
     length(vy_profile) == planning_horizon ||
         error("vy_profile length must equal planning_horizon.")
 
-    dt = infer_planar_di_timestep(dynamics)
+    dt = dynamics.Δt
     x0 = [initial_state[1], initial_state[2], vx_profile[1], vy_profile[1]]
     xs = [x0]
     us = Vector{Vector{Float64}}()

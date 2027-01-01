@@ -59,11 +59,6 @@ const CHECK_COLORS = Dict(
     (:scholtes, :warmstart) => :seagreen,
 )
 
-"A solve's `field` trace (:norm_K₀ for K₀, :norm_K_ρ for K_ρ) over all its stages, as RMS over `equations` rows."
-function stage_history(stages, field, equations)
-    reduce(vcat, ([getproperty(h, field)/sqrt(equations) for h in s.history] for s in stages))
-end
-
 """
 Draw `field` (:norm_K₀ for K₀, :norm_K_ρ for K_ρ) for the reduced solves of `rows` and for each complete
 check's kept try, with both tolerances. One row gives that trial's own curves; several give their
@@ -71,7 +66,8 @@ geometric mean ± band (plot_history!), and `counted` adds the number of curves 
 """
 function plot_residuals!(axis, rows, metadata, field, settings; counted=false)
     label(name, n) = counted ? "$name (n=$n)" : name
-    reduced = [stage_history(r.reduced.stages, field, metadata.reduced.rows) for r in rows]
+    history(stages, equations) = reduce(vcat, ([getproperty(h, field)/sqrt(equations) for h in s.history] for s in stages))
+    reduced = [history(r.reduced.stages, metadata.reduced.rows) for r in rows]
     plot_history!(axis, reduced, label("Reduced", length(reduced)), :darkorange)
     for formulation_name in settings.complete_formulations, mode_name in settings.comparison_modes
         equations = only(filter(c -> c.name === formulation_name, metadata.complete)).dimensions.rows
@@ -81,7 +77,7 @@ function plot_residuals!(axis, rows, metadata, field, settings; counted=false)
             c.formulation === formulation_name && c.mode === mode_name && haskey(c, :result) &&
                 !isempty(c.result.attempts)
         ]
-        histories = [stage_history(k.attempts[k.best_attempt].stages, field, equations) for k in kept]
+        histories = [history(k.attempts[k.best_attempt].stages, equations) for k in kept]
         plot_history!(
             axis,
             histories,

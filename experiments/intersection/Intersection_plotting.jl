@@ -98,8 +98,7 @@ function intersection_report_figure(page)
                 color = player_plot_color(player), linestyle = style, linewidth = 2)
         end
     end
-    planar = dynamics_model_symbol(page.dynamics_model) in
-        (:PlanarDoubleIntegrator, :planar_double_integrator)
+    planar = page.dynamics_model isa PlanarDoubleIntegrator
     ax_vx = make_axis(5, 1, planar ? "Horizontal velocity" : "Speed", "$(planar ? "vx" : "speed") [m/s]")
     ax_vy = make_axis(5, 2, planar ? "Vertical velocity" : "Heading", planar ? "vy [m/s]" : "heading [rad]")
     plot_profiles!(ax_vx, x -> x[3])
@@ -308,10 +307,6 @@ end
 
 const WGLMAKIE_PKGID =
     Base.PkgId(Base.UUID("276b4fcb-3e11-5398-bf8b-a0c2d153d008"), "WGLMakie")
-
-function _load_wglmakie()
-    Base.require(WGLMAKIE_PKGID)
-end
 
 # Wraps the WGLMakie figure in a Bonito app with an HTML "Time" slider.
 # `Bonito.record_states` pre-records the scene updates for every slider value,
@@ -619,7 +614,7 @@ function plot_intersection_trajectories_interactive(;
     offline = true,
     kwargs...,
 )
-    WGLMakie = _load_wglmakie()
+    WGLMakie = Base.require(WGLMAKIE_PKGID)
     Bonito = WGLMakie.Bonito
     Base.invokelatest(WGLMakie.Page; exportable, offline)
     Base.invokelatest(WGLMakie.activate!)
@@ -646,11 +641,6 @@ function plot_intersection_trajectories_interactive(;
     display_figure &&
         Base.invokelatest(display, Base.invokelatest(Bonito.BrowserDisplay), app)
     return figure, ax
-end
-
-function dynamics_model_symbol(model)
-    model isa Symbol && return model
-    Symbol(nameof(typeof(model)))
 end
 
 function player_plot_color(player)

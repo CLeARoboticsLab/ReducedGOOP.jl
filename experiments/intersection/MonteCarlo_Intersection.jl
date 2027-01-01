@@ -195,7 +195,7 @@ default_settings() = (;
     comparison_modes=(:fixed_primal,),           # add :warmstart to measure changes in the trajectory
     # Scenario (Intersection.jl). Units m, s; state [px, py, vx, vy], or [px, py, v, ψ] for the unicycle;
     # P1 drives along x, P2 along y.
-    dynamics_model=:planar_double_integrator,    # or :unicycle, which replaces the unicycle_defaults() entries
+    dynamics_model=:planar_double_integrator,    # or :unicycle, which also changes P2's start (validated_settings)
     planning_horizon=10,                          # state knots; horizon (planning_horizon - 1) * time_step = 2.7 s
     time_step=0.3,
     base_initial_state1=[-6.0, -1.0, 1.5, 0.0],  # unperturbed initial states; sampling perturbs them
@@ -250,18 +250,6 @@ default_settings() = (;
     small_rms=0.01,                              # "small adjustment": every group's scaled RMS <= small_rms
     small_max=0.05,                              #   and every |scaled entry| <= small_max
     output_dir=joinpath(dirname(dirname(@__DIR__)), "output", "intersection_kkt_comparison"),
-)
-
-"""
-Defaults that dynamics_model = :unicycle replaces, since it reads a state as [px, py, v, ψ]: P2 starts at
-2 m/s heading along its lane (+y), as the double integrator's vy = 2, and only its speed is perturbed.
-P1's defaults read the same in both models: 1.5 m/s heading along +x. The shared control_bounds bound
-its accelerations [a, v·ω] in m/s². The reduced and complete solver parameters are resolved separately
-by reduced_solver_settings and complete_solver_settings.
-"""
-unicycle_defaults() = (; 
-    base_initial_state2=[1.0, -5.0, 2.0, π/2], 
-    perturbation_scale2=[0.3, 0.3, 0.15, 0.0],
 )
 
 """
@@ -375,14 +363,20 @@ end
 # Driver steps, called by `run` in this order; each prints its own console lines.
 
 """
-Default settings (with unicycle_defaults() for :unicycle) merged with `overrides`, then checked: an
-unknown name, an unknown dynamics model or an empty schedule is an error. The unicycle defaults
-apply whenever the resulting dynamics_model is :unicycle, whether default_settings() or `overrides`
-sets it; `overrides` still win over them.
+Default settings merged with `overrides`, then checked: an unknown name, an unknown dynamics model or an
+empty schedule is an error.
+
+With dynamics_model = :unicycle, whether default_settings() or `overrides` sets it, a state reads
+[px, py, v, ψ], so P2's defaults change unless `overrides` give them: it starts at 2 m/s heading along its
+lane (+y), as the double integrator's vy = 2, and only its speed is perturbed. P1's defaults read the same
+in both models: 1.5 m/s heading along +x.
 """
 function validated_settings(overrides)
     settings = merged_settings(default_settings(), overrides)
-    is_unicycle(settings) && (settings = merge(merge(settings, unicycle_defaults()), overrides))
+    if is_unicycle(settings)
+        unicycle_start = (; base_initial_state2=[1.0, -5.0, 2.0, π/2], perturbation_scale2=[0.3, 0.3, 0.15, 0.0])
+        settings = merge(settings, unicycle_start, overrides)
+    end
     settings.dynamics_model in (:planar_double_integrator, :unicycle) ||
         error("dynamics_model must be :planar_double_integrator or :unicycle")
     settings.num_instances > 0 && settings.planning_horizon >= 2 || error("invalid num_instances or planning_horizon")
