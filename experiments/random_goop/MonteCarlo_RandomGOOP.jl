@@ -32,8 +32,9 @@ function below depends on all of z, so the players are coupled. Player i's level
       :linear        W D − c ≥ 0
       :nonlinear     r_j² − ‖D − c_j‖² ≥ 0
 Every instance draws new data for every player (sample_instances). The player's own columns of H and of
-each level's R_k or v_k are orthonormal rows of a random orthogonal matrix (own_rows, `own_blocks`); the
-other players' columns are Gaussian, scaled by κ = `coupling` (coupled_rows). The data enter through θ,
+each level's R_k or v_k are orthonormal rows of a random orthogonal matrix, and Gaussian for the rows beyond
+the first n (own_rows, `own_blocks`); the other players' columns are Gaussian, scaled by κ = `coupling`
+(coupled_rows). The data enter through θ,
 so each (class, K) system is built once. z = 0 is strictly feasible for every inequality by
 construction (sample_inequality), and every solve, reduced or complete, starts there.
 

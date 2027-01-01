@@ -575,7 +575,8 @@ end
 
 """
 A knot's acceleration in m/s², which the control bounds limit: the double integrator's control
-[ax, ay]; the unicycle's along-path and sideways acceleration [a, v·ω].
+[ax, ay]; the unicycle's along-path and sideways acceleration [a, v·ω]; for the bicycle, its control
+[a, δ] as it is, with the steering angle δ.
 """
 physical_acceleration(::DynamicsModel, _, u) = u
 physical_acceleration(::Unicycle, x, u) = [u[1], x[3] * u[2]]

@@ -37,7 +37,6 @@ module MonteCarlo_Intersection
 
 using LinearAlgebra, SparseArrays, Random, Statistics, Serialization, Printf
 import ReducedGOOP
-import Symbolics
 include(joinpath(@__DIR__, "Intersection.jl"))
 include(joinpath(@__DIR__, "MonteCarlo_Intersection_report.jl"))
 include(joinpath(@__DIR__, "..", "common", "runs.jl"))
@@ -367,8 +366,8 @@ empty schedule is an error.
 
 With dynamics_model = :unicycle, whether default_settings() or `overrides` sets it, a state reads
 [px, py, v, ψ], so P2's defaults change unless `overrides` give them: it starts at 2 m/s heading along its
-lane (+y), as the double integrator's vy = 2, and only its speed is perturbed. P1's defaults read the same
-in both models: 1.5 m/s heading along +x.
+lane (+y), as the double integrator's vy = 2, and its position and speed are perturbed but not its heading.
+P1's defaults read the same in both models: 1.5 m/s heading along +x.
 """
 function validated_settings(overrides)
     settings = merged_settings(default_settings(), overrides)
