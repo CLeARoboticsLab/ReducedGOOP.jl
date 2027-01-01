@@ -35,7 +35,7 @@ Unicycle dynamics instead of the planar double integrator: overrides = (; dynami
 """
 module MonteCarlo_Intersection
 
-using BlockArrays, LinearAlgebra, SparseArrays, Random, Statistics, Serialization, Printf
+using LinearAlgebra, SparseArrays, Random, Statistics, Serialization, Printf
 import ReducedGOOP
 import Symbolics
 import CairoMakie as CM
@@ -62,96 +62,6 @@ function objective_variants(settings)
             goal_scale=settings.goal_shape_scale,
         ),
     ]
-end
-
-# The unicycle's control cost also charges its yaw rate as if it moved at least this fast,
-# φ(YAW_COST_SPEED·ω) in m/s², so turning is never free: with φ(v·ω) alone the heading is
-# unpinned whenever v ≈ 0, and flips between its hard limits.
-const YAW_COST_SPEED = 1.0 # m/s
-
-"""
-Intersection.get_setup.
-objective_variants is the one definition of each objective. Each player's
-preferences run lowest -> highest priority (see Intersection.get_setup):
-    P1: [control, speed (prioritized constraint), goal]
-    P2: [control, goal, speed (prioritized constraint)]
-"""
-function get_setup(
-    num_players;
-    dynamics,
-    control_bounds,
-    planning_horizon,
-    collision_avoidance,
-    min_speed,
-    max_speed,
-    map_end,
-    lane_width,
-    variant,
-)
-    (; problem, flatten_parameters) = Intersection.get_setup(
-        num_players;
-        dynamics,
-        control_bounds,
-        planning_horizon,
-        collision_avoidance,
-        min_speed,
-        max_speed,
-        map_end,
-        lane_width,
-    )
-    state_dimension = dynamics.state_dimension
-    control_dimension = dynamics.control_dimension
-    trajectory(z; player) = Intersection.unflatten_trajectory(
-        z[Block(player)],
-        state_dimension,
-        control_dimension,
-    )
-    unflatten_parameters = function (θ)
-        θ_iter = Iterators.Stateful(θ)
-        initial_state = first(θ_iter, state_dimension)
-        goal_position = first(θ_iter, 2)
-        obstacle_position = first(θ_iter, 2)
-        (; initial_state, goal_position, obstacle_position)
-    end
- 
-    function control_objective(; player)
-        function (z, _)
-            (; xs, us) = trajectory(z; player)
-            # The physical acceleration in m/s² for both models: the unicycle's [a, v·ω], not [a, ω].
-            accelerations = (Intersection.physical_acceleration(dynamics.model, x, u) for (x, u) in zip(xs, us))
-            cost = sum(variant.objective(a[j], variant.control_scale) for a in accelerations for j in 1:2)
-            dynamics.model isa Intersection.Unicycle || return cost
-            cost + sum(variant.objective(YAW_COST_SPEED * u[2], variant.control_scale) for u in us)
-        end
-    end
-    function goal_objective(; player)
-        function (z, θ)
-            (; xs, us) = trajectory(z; player)
-            (; goal_position) = unflatten_parameters(θ[Block(player)])
-            goal_deviation = xs[end][1:2] .- goal_position
-            sum(variant.objective(goal_deviation[j], variant.goal_scale) for j in 1:2)
-        end
-    end
-
-    # Vector{Function}, so single entries can be replaced; ParametricGOOP is immutable, so it
-    # is rebuilt below with the new preferences.
-    preferences = [Function[p...] for p in problem.preferences]
-    preferences[1][1] = control_objective(; player=1)
-    preferences[1][3] = goal_objective(; player=1)
-    preferences[2][1] = control_objective(; player=2)
-    preferences[2][2] = goal_objective(; player=2)
-    problem = ReducedGOOP.ParametricGOOP(;
-        preferences,
-        problem.is_prioritized_constraint,
-        problem.equality_constraints,
-        problem.inequality_constraints,
-        problem.primal_dims,
-        problem.parameter_dims,
-        problem.equality_dims,
-        problem.inequality_dims,
-        problem.num_players,
-    )
-    (; problem, flatten_parameters)
 end
 
 # Two players with planar double-integrator dynamics, state [px, py, vx, vy] and control [ax, ay], or
@@ -505,7 +415,7 @@ function validated_settings(overrides)
 end
 
 "The game for `variant` with `dynamics` and the settings' scenario."
-variant_problem(variant, dynamics, settings) = get_setup(
+variant_problem(variant, dynamics, settings) = Intersection.get_setup(
     NUM_PLAYERS;
     dynamics,
     settings.control_bounds,
@@ -882,7 +792,7 @@ end
 
 """
 The game each player solves, for the report's summary page: dynamics, hard constraints, the speed
-preference's rows and the preference order (Intersection.get_setup, get_setup), written from
+preference's rows and the preference order (Intersection.get_setup), written from
 `settings`, so it matches the run's dynamics model and overrides.
 """
 function dynamics_lines(settings)
@@ -932,7 +842,7 @@ function dynamics_lines(settings)
         "  P1  control, speed, goal",
         "  P2  control, goal, speed",
         "  control: Σ φ over every knot's acceleration $acceleration" *
-        (unicycle ? ", plus φ($(YAW_COST_SPEED) m/s·ω) so turning is never free" : ""),
+        (unicycle ? ", plus φ($(Intersection.YAW_COST_SPEED) m/s·ω) so turning is never free" : ""),
         "  goal: Σ φ(final position − goal) over x and y",
         "  φ(d) = " * join((get(objectives, name, ":$name") for name in settings.objective_variants), " or "),
     ])

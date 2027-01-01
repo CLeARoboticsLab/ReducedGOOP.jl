@@ -44,6 +44,19 @@ include(joinpath(@__DIR__, "..", "common", "solves.jl"))
 
 # ── Problem definition ─────────────────────────────────────────────────────────
 
+# The unicycle's control cost also charges its yaw rate as if it moved at least this fast,
+# φ(YAW_COST_SPEED·ω) in m/s², so turning is never free: with φ(v·ω) alone the heading is
+# unpinned whenever v ≈ 0, and flips between its hard limits.
+const YAW_COST_SPEED = 1.0 # m/s
+
+"""
+The two-player game as a `ReducedGOOP.ParametricGOOP`, and the function that flattens one player's parameters.
+Each player's preferences run lowest -> highest priority:
+    P1: [control, speed (prioritized constraint), goal]
+    P2: [control, goal, speed (prioritized constraint)]
+The control and goal costs are sums of squares. A `variant` replaces them by its own
+`(; objective, control_scale, goal_scale)`, with the control cost on the physical acceleration.
+"""
 function get_setup(
     num_players;
     dynamics = build_intersection_dynamics(PlanarDoubleIntegrator()),
@@ -54,6 +67,7 @@ function get_setup(
     max_speed = 3.0,
     map_end = 7,
     lane_width = 2,
+    variant = nothing,
     use_scalarized_baseline = false,
     use_social_equilibrium_baseline = false,
 )
@@ -83,11 +97,6 @@ function get_setup(
 
     function flatten_parameters(; initial_state, goal_position, obstacle_position)
         vcat(initial_state, goal_position, obstacle_position)
-    end
-
-    function squared_violation(h)
-        "h(x) ≥ 0   <=> (min(h(x), 0))^2 = 0"
-        return (min(h, 0))^2
     end
 
     # The penalty of a prioritized constraint h ≥ 0 in the two optional baselines without a hierarchy
@@ -135,7 +144,12 @@ function get_setup(
     function control_objective(; player)
         function (z, _)
             (; xs, us) = trajectory(z; player)
-            sum(sum(u .^ 2) for u in us)
+            isnothing(variant) && return sum(sum(u .^ 2) for u in us)
+            # The physical acceleration in m/s² for both models: the unicycle's [a, v·ω], not [a, ω].
+            accelerations = (physical_acceleration(dynamics.model, x, u) for (x, u) in zip(xs, us))
+            cost = sum(variant.objective(a[j], variant.control_scale) for a in accelerations for j in 1:2)
+            dynamics.model isa Unicycle || return cost
+            cost + sum(variant.objective(YAW_COST_SPEED * u[2], variant.control_scale) for u in us)
         end
     end
 
@@ -144,7 +158,8 @@ function get_setup(
             (; xs, us) = trajectory(z; player)
             (; goal_position) = unflatten_parameters(θ[Block(player)])
             goal_deviation = xs[end][1:2] .- goal_position
-            sum(goal_deviation .^ 2) #+ sum(smooth_piecewise_preference_objective.(control_bound_inequality(z, player), player))
+            isnothing(variant) && return sum(goal_deviation .^ 2) #+ sum(smooth_piecewise_preference_objective.(control_bound_inequality(z, player), player))
+            sum(variant.objective(goal_deviation[j], variant.goal_scale) for j in 1:2)
         end
     end
 
@@ -197,9 +212,6 @@ function get_setup(
 
     player_equality_constraints = [
         function (z, θ)
-            (; lb, ub) = control_bounds
-            lb_mask = findall(!isinf, lb)
-            ub_mask = findall(!isinf, ub)
             (; xs, us) = trajectory(z; player = i)
             (; initial_state) = unflatten_parameters(θ[Block(i)])
 
