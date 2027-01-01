@@ -672,7 +672,7 @@ end
 """
 Run the experiment described in the module docstring: sample the instances, then for each objective
 variant build its systems, warm up, and solve every trial's reduced system and complete checks.
-Writes results.jls (after every check) and report.pdf to a new directory under `output_dir`, and
+Writes results.jls (every 10 trials) and report.pdf to a new directory under `output_dir`, and
 prints pass counts and achieved-residual statistics at the end. Returns the run's directory,
 settings, instances, results, metadata and residual_statistics, also saved in results.jls.
 """
@@ -709,18 +709,17 @@ function run(; overrides=(;))
         # Warm-up results are discarded; every measured trial rebuilds its starts.
         for (trial, instance) in enumerate(instances)
             record = solve_reduced_kkt(systems, trial, instance, settings)
-            # `record.checks` is filled in place below. The record already in `results` sees each
-            # push, so every save stores the progress so far.
             push!(results, record)
-            save()
             for check in systems.checks
                 push!(record.checks, check_complete_kkt(record, systems, check, settings))
                 done += 1
                 # One bar line per complete check that ran; skipped checks advance it once, below.
                 record.reduced.accepted && print_progress(done, total, "checks")
-                save()
             end
             record.reduced.accepted || print_progress(done, total, "checks")
+            # results.jls grows to hundreds of MB over a full run, so it is rewritten every 10 trials and
+            # after the last trial of each variant, not after every solve.
+            (trial % 10 == 0 || trial == length(instances)) && save()
         end
     end
     println()
