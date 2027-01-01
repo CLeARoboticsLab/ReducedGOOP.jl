@@ -136,69 +136,117 @@ function centers(formulation, θ, initial_guess, settings, study)
     end
 end
 
-function run(; overrides=(;))
-    (; settings, study) = validated_settings(overrides)
-    directory = run_directory(settings.output_dir)
-    println("Local convergence, $(MRG.system_label(MRG.reduced_system(study))) by $(MRG.solver_label(MRG.solver_settings(study, :reduced)...)) and ",
-        "$(MRG.system_label(:scholtes_complete)) by $(MRG.solver_label(MRG.solver_settings(study, :complete)...)): $(settings.num_starts) starts in the ball of radius ",
-        "$(settings.radius) around y*_ρ, ρ ∈ $(settings.rhos), modes $(settings.modes). Output: $directory")
-    traces, starts_rows, center_rows, records = Any[], Any[], Any[], Any[]
-    for (class_index, class) in enumerate(MRG.objective_classes(study))
-        haskey(settings.instances, class.name) || continue
-        (; num_levels, trial) = settings.instances[class.name]
-        instance = MRG.sample_instances(MRG.instance_rng(class, num_levels, study), class, num_levels, study)[trial]
-        systems = MRG.build_systems(class, num_levels, study)
-        isnothing(systems.complete) && error("the study builds no complete system for $(class.name), K = $num_levels")
-        (; θ, initial_guess) = MRG.instance_inputs(instance, study)
-        for (system, formulation) in MRG.solved_systems(systems)
-            (; kkt) = formulation
-            ys = centers(formulation, θ, initial_guess, settings, study)
-            for (ρ, center) in zip(settings.rhos, ys)
-                residual = zeros(kkt.kkt_dimension)
-                kkt.K_ρ!(residual, center; θ, ρ)
-                push!(center_rows, (class.name, num_levels, system, ρ, kkt.variable_dimension, length(kkt.primal_dims), norm(residual)))
-                for mode in settings.modes
-                    # The same stream at every ρ and for both systems, which so draw the same primal-only offsets.
-                    rng = Xoshiro(settings.seed + 1000class_index + 10 + findfirst(==(mode), (:primal_only, :whole_iterate)))
-                    starts = starts_around(formulation, center, mode, settings, study, rng)
-                    # A run is accepted when it reaches ‖K_ρ‖₂ < tol_inner; solve_multi keeps those, with their
-                    # starts, and merges their primal points.
-                    accept(r) = r.termination_reason === :inner_tolerance_reached
-                    options = fixed_rho_options(formulation, settings, study, ρ)
-                    multi = ReducedGOOP.solve_multi(MRG.solver_method(formulation.solver), kkt, θ, starts; options, accept)
-                    push!(records, (; mode, class=class.name, num_levels, trial, system, ρ, center, starts, multi))
-                    for (j, z₀) in enumerate(starts)
-                        kept = findfirst(==(z₀), multi.starts)
-                        distances = (norm(z₀ - center), norm(z₀[kkt.primal_dims] - center[kkt.primal_dims]))
-                        if isnothing(kept)
-                            push!(starts_rows, (mode, class.name, num_levels, system, ρ, j, distances..., false, "", "", "", ""))
-                            continue
-                        end
-                        output = multi.results[kept]
-                        sizes = output.step_size_history
-                        for (k, value) in enumerate(output.norm_K_ρ_history)
-                            push!(traces, (mode, class.name, num_levels, system, ρ, j, k - 1, value, k <= length(sizes) ? sizes[k] : ""))
-                        end
-                        push!(starts_rows, (mode, class.name, num_levels, system, ρ, j, distances..., true, output.newton_steps,
-                            output.termination_reason, output.norm_K_ρ, norm(output.x - center[kkt.primal_dims])))
-                    end
-                    @printf("%-12s %-12s K = %d  %-8s ρ = %-4g  %-13s accepted %2d/%d · Newton steps %s · points after the dedupe (1 : the same primal reached) %d\n",
-                        class.name, "trial $trial", num_levels, system, ρ, mode, length(multi.results), length(starts),
-                        join(sort([r.newton_steps for r in multi.results]), ","), length(multi.points))
-                end
+"""
+Solve at ρ from every start of `mode` around `center`. A run is accepted when it reaches ‖K_ρ‖₂ < tol_inner;
+solve_multi keeps those, with their starts, and merges their primal points.
+"""
+function solve_from_starts(formulation, θ, center, mode; ρ, settings, study, rng)
+    starts = starts_around(formulation, center, mode, settings, study, rng)
+    options = fixed_rho_options(formulation, settings, study, ρ)
+    accept(result) = result.termination_reason === :inner_tolerance_reached
+    multi = ReducedGOOP.solve_multi(MRG.solver_method(formulation.solver), formulation.kkt, θ, starts; options, accept)
+    (; starts, multi)
+end
+
+"The row of centers.csv for the center at ρ."
+function center_row(kkt, θ, center; class, num_levels, system, ρ)
+    residual = zeros(kkt.kkt_dimension)
+    kkt.K_ρ!(residual, center; θ, ρ)
+    (; class, K=num_levels, system, rho=ρ, variables=kkt.variable_dimension, primal_variables=length(kkt.primal_dims), norm_K_ρ=norm(residual))
+end
+
+"A record's rows of starts.csv (one per start) and of traces.csv (one per iterate of an accepted run)."
+function start_and_trace_rows(record, primal_dims)
+    (; mode, class, num_levels, system, ρ, center, starts, multi) = record
+    start_rows, trace_rows = Any[], Any[]
+    for (start, z₀) in enumerate(starts)
+        label = (; mode, class, K=num_levels, system, rho=ρ, start)
+        distances = (; distance=norm(z₀ - center), primal_distance=norm(z₀[primal_dims] - center[primal_dims]))
+        kept = findfirst(==(z₀), multi.starts)
+        if isnothing(kept)
+            outcome = (; accepted=false, newton_steps="", termination_reason="", norm_K_ρ="", final_primal_distance="")
+            push!(start_rows, (; label..., distances..., outcome...))
+            continue
+        end
+        (; x, newton_steps, termination_reason, norm_K_ρ, norm_K_ρ_history, step_size_history) = multi.results[kept]
+        final_primal_distance = norm(x - center[primal_dims])
+        outcome = (; accepted=true, newton_steps, termination_reason, norm_K_ρ, final_primal_distance)
+        push!(start_rows, (; label..., distances..., outcome...))
+        for (k, norm_K_ρ) in enumerate(norm_K_ρ_history)
+            push!(trace_rows, (; label..., step=k - 1, norm_K_ρ, step_size=get(step_size_history, k, "")))
+        end
+    end
+    (; start_rows, trace_rows)
+end
+
+function print_record((; mode, class, num_levels, trial, system, ρ, starts, multi))
+    newton_steps = join(sort([result.newton_steps for result in multi.results]), ",")
+    @printf("%-12s %-12s K = %d  %-8s ρ = %-4g  %-13s accepted %2d/%d · Newton steps %s · points after the dedupe (1 : the same primal reached) %d\n",
+        class, "trial $trial", num_levels, system, ρ, mode, length(multi.results), length(starts), newton_steps, length(multi.points))
+end
+
+"The study around one class's instance: a record per system, ρ and start mode, and the rows of the CSV files."
+function study_class(class, class_index, settings, study)
+    (; num_levels, trial) = settings.instances[class.name]
+    instance = MRG.sample_instances(MRG.instance_rng(class, num_levels, study), class, num_levels, study)[trial]
+    systems = MRG.build_systems(class, num_levels, study)
+    isnothing(systems.complete) && error("the study builds no complete system for $(class.name), K = $num_levels")
+    (; θ, initial_guess) = MRG.instance_inputs(instance, study)
+    records, start_rows, trace_rows, center_rows = Any[], Any[], Any[], Any[]
+    for (system, formulation) in MRG.solved_systems(systems)
+        (; kkt) = formulation
+        for (ρ, center) in zip(settings.rhos, centers(formulation, θ, initial_guess, settings, study))
+            push!(center_rows, center_row(kkt, θ, center; class=class.name, num_levels, system, ρ))
+            for mode in settings.modes
+                # The same stream at every ρ and for both systems, which so draw the same primal-only offsets.
+                rng = Xoshiro(settings.seed + 1000class_index + 10 + findfirst(==(mode), (:primal_only, :whole_iterate)))
+                (; starts, multi) = solve_from_starts(formulation, θ, center, mode; ρ, settings, study, rng)
+                record = (; mode, class=class.name, num_levels, trial, system, ρ, center, starts, multi)
+                rows = start_and_trace_rows(record, kkt.primal_dims)
+                push!(records, record)
+                append!(start_rows, rows.start_rows)
+                append!(trace_rows, rows.trace_rows)
+                print_record(record)
             end
         end
     end
-    MRG.write_csv(joinpath(directory, "traces.csv"), ("mode", "class", "K", "system", "rho", "start", "step", "norm_K_ρ", "step_size"), traces)
-    MRG.write_csv(joinpath(directory, "starts.csv"), ("mode", "class", "K", "system", "rho", "start", "distance", "primal_distance",
-        "accepted", "newton_steps", "termination_reason", "norm_K_ρ", "final_primal_distance"), starts_rows)
-    MRG.write_csv(joinpath(directory, "centers.csv"), ("class", "K", "system", "rho", "variables", "primal_variables", "norm_K_ρ"),
-        center_rows)
-    serialize(joinpath(directory, "results.jls"), (; settings, study, records, julia=string(VERSION)))
-    write(joinpath(directory, "run_info.txt"), "Local convergence study, $(Base.Libc.strftime("%Y-%m-%d %H:%M", time())), Julia $VERSION.\n",
-        "Code: $(readchomp(Cmd(`git rev-parse --short HEAD`; dir=dirname(dirname(@__DIR__)))))$(isempty(readchomp(Cmd(`git status --porcelain src experiments`; dir=dirname(dirname(@__DIR__))))) ? "" : " plus uncommitted changes in src/ or experiments/").\n",
-        "Settings: $(settings)\n")
-    println("For relatively large ρ (e.g., 1.0 and 0.1), the Scholtes-relaxed KKT system can admit multiple primal solutions.")
+    (; records, start_rows, trace_rows, center_rows)
+end
+
+"The commit of the code that runs, and whether src/ or experiments/ has changes that are not in it."
+function code_version()
+    git(arguments) = readchomp(Cmd(`git $arguments`; dir=dirname(dirname(@__DIR__))))
+    changes = git(["status", "--porcelain", "src", "experiments"])
+    git(["rev-parse", "--short", "HEAD"]) * (isempty(changes) ? "" : " plus uncommitted changes in src/ or experiments/")
+end
+
+function write_run_info(path, settings)
+    time_stamp = Base.Libc.strftime("%Y-%m-%d %H:%M", time())
+    write(path, """
+        Local convergence study, $time_stamp, Julia $VERSION.
+        Code: $(code_version()).
+        Settings: $settings
+        """)
+end
+
+function run(; overrides=(;))
+    (; settings, study) = validated_settings(overrides)
+    directory = run_directory(settings.output_dir)
+    label(system, role) = "$(MRG.system_label(system)) by $(MRG.solver_label(MRG.solver_settings(study, role)...))"
+    println("Local convergence, $(label(MRG.reduced_system(study), :reduced)) and $(label(:scholtes_complete, :complete)): ",
+        "$(settings.num_starts) starts in the ball of radius $(settings.radius) around y*_ρ, ρ ∈ $(settings.rhos), ",
+        "modes $(settings.modes). Output: $directory")
+    results = [study_class(class, class_index, settings, study) for
+               (class_index, class) in enumerate(MRG.objective_classes(study)) if haskey(settings.instances, class.name)]
+    collected(name) = mapreduce(result -> result[name], vcat, results; init=Any[])
+
+    save_csv(name, header, rows) = MRG.write_csv(joinpath(directory, name), header, rows)
+    save_csv("traces.csv", ("mode", "class", "K", "system", "rho", "start", "step", "norm_K_ρ", "step_size"), collected(:trace_rows))
+    save_csv("starts.csv", ("mode", "class", "K", "system", "rho", "start", "distance", "primal_distance", "accepted",
+        "newton_steps", "termination_reason", "norm_K_ρ", "final_primal_distance"), collected(:start_rows))
+    save_csv("centers.csv", ("class", "K", "system", "rho", "variables", "primal_variables", "norm_K_ρ"), collected(:center_rows))
+    serialize(joinpath(directory, "results.jls"), (; settings, study, records=collected(:records), julia=string(VERSION)))
+    write_run_info(joinpath(directory, "run_info.txt"), settings)
     println("Saved traces.csv, starts.csv, centers.csv, results.jls and run_info.txt: $directory")
     plot_results(directory)
     directory
