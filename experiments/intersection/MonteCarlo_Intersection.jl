@@ -605,7 +605,7 @@ trial_context(trial, variant_name) = "trial $trial, $variant_name"
 """
 One complete check of a trial, `check` of `systems.checks`: start the complete system from the accepted
 reduced solution, solve it in the check's mode, print the verdict and return the check's record. A rejected
-reduced solve skips the check.
+reduced solve skips the check. An exception rejects the check, except Ctrl-C, which ends the run.
 """
 function check_complete_kkt(record, systems, check, settings)
     (; θ, reduced) = record
@@ -630,6 +630,7 @@ function check_complete_kkt(record, systems, check, settings)
             reduced_output=reduced.output,
         )
     catch err
+        err isa InterruptException && rethrow()
         validation = merge(
             reduced.validation,
             (; accepted=false, rms_K_ρ=NaN, rms_K₀=NaN, min_K₀=NaN, max_K₀=NaN, max_abs_K_ρ=NaN),

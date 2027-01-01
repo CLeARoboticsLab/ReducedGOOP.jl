@@ -477,7 +477,7 @@ trial_context(trial, class_name, num_levels) = "trial $trial, $class_name, K = $
 """
 One trial's complete solve, of the formulation `check` (`systems.complete`), with its verdict printed. It uses
 only the trial's initial guess, so it runs whether or not the reduced solve was accepted. An exception (in
-practice, LAPACK's SVD not converging) rejects the solve.
+practice, LAPACK's SVD not converging) rejects the solve, except Ctrl-C, which ends the run.
 """
 function check_complete_kkt(record, systems, check, settings)
     (; reduced) = record
@@ -492,6 +492,7 @@ function check_complete_kkt(record, systems, check, settings)
             context=trial_context(record.trial, record.class, record.num_levels),
         )
     catch err
+        err isa InterruptException && rethrow()
         start = cold_initialization(check, initial_guess, θ, settings)
         validation = (;
             rms_K_ρ=NaN,
