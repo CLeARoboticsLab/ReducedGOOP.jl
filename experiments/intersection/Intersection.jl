@@ -9,9 +9,9 @@
 # Preferences, LOWEST -> HIGHEST: P1 control -> speed -> goal;
 #                               P2 control -> goal -> speed.
 # Speed levels minimize sum(preference_slack), with h+slack>=0 and slack>=0.
-# max_speed=3 caps forward velocity; min_speed=1 caps transverse velocity (both +/-).
+# max_speed=3 caps forward velocity; min_speed=0.7 caps transverse velocity (both +/-).
 # Hard lanes: P1 |px|<=map_end, |py|<=lane_width; P2 swaps bounds. Rows /full width.
-# Hard collision separation is 1.3 m at knots 2:T; controls are not bounded.
+# Hard collision separation is 1.3 m at knots 2:T; hard control bounds are +/-3 m/s^2 per component.
 # Warm rho chain: blue-first guess, then previous primals, preference slacks, lambda/psi.
 # Gamma/phi, solver slacks, relaxation variables, and eta restart at each rho.
 # Defaults: rho=1e-3,...,1e-8, max_inner_iters=500, tol=1e-5, linear_solver=:normal.

@@ -86,7 +86,7 @@ end
 One solve of `kkt` down `ρ_schedule`, judged at its best stage: the first with the lowest ‖K₀‖₂, where a non-finite
 residual counts as Inf. `stage_solve(ρ, previous)` solves one stage, where `previous` is the solver's result of the
 stage before (`nothing` at first), and returns `(; initial, final, timed, options)`: the iterates of `kkt` the stage
-started from and ended at, copied since they are saved, @timed around the solve alone, and the solver's options.
+started from and ended at, copied since they are saved, @timed around the solver call, and the solver's options.
 
 Prints a table row per stage; `columns(z)` gives the study's own part of it for the trajectory z. Residual norms are
 divided by `scale` before they are printed and compared with `tol`. Every ρ is solved, whatever the stages before it

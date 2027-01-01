@@ -158,7 +158,7 @@ function intersection_report_figure(page)
         end
     end
     CairoMakie.Label(fig[8, 1:3],
-        "Solid: returned iterate. Dashed: start of this rho. Circle: start. Star: goal. Controls are unbounded. Collision bounds apply from the second knot.";
+        "Solid: returned iterate. Dashed: start of this rho. Circle: start. Star: goal. Collision bounds apply from the second knot.";
         fontsize = 16)
     CairoMakie.rowsize!(fig.layout, 3, CairoMakie.Relative(0.34))
     CairoMakie.rowgap!(fig.layout, 22)

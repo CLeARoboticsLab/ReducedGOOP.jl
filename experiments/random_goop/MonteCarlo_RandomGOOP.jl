@@ -22,11 +22,11 @@ Problem. N players with n primal variables each; z ∈ R^{Nn} aggregates all pla
 function below depends on all of z, so the players are coupled. Player i's levels, outermost first:
     J_1 = ‖z‖², or ½‖R_1 z + p_1‖² with quadratic_top_level = :rank2 (quadratic class only); for k = 2..K
       :quadratic     J_k = ½‖R_k z + p_k‖²  (= ½zᵀQ_k z + q_kᵀz + ½‖p_k‖², Q_k = R_kᵀR_k rank 2, q_k = R_kᵀp_k)
-      :nonquadratic  J_k = ½‖R_k z + p_k‖² for 2 ≤ k < K
-                     J_K = exp(v_Kᵀz − s_K) + exp(−(v_Kᵀz − s_K)),  ‖v_K‖ = 1
+      :nonquadratic  J_2 = exp(v_2ᵀz − s_2) + exp(−(v_2ᵀz − s_2)),  ‖v_2‖ = 1
+                     J_k = ½‖R_k z + p_k‖² for 3 ≤ k ≤ K
     equalities     H z − b = 0                                  (m_E rows)
-    inequalities   on D(z) = R_K z ∈ R² (:quadratic) or v_Kᵀz ∈ R (:nonquadratic), what the innermost
-                   objective depends on (m_I = 2 rows). The quadratic class is a quadratic GOOP, with
+    inequalities   on D(z) = R_K z ∈ R², or v_Kᵀz ∈ R for :nonquadratic with K = 2: what the
+                   innermost objective depends on (m_I = 2 rows). The quadratic class is a quadratic GOOP, with
                    convex quadratic objectives and linear constraints, so its inequalities are always
                    :linear; the nonquadratic class's are `nonquadratic_constraint_type`:
       :linear        W D − c ≥ 0
