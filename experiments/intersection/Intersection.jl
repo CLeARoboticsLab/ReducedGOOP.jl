@@ -319,6 +319,7 @@ function get_setup(
     inequality_constraint = function (z, θ)
         vcat(
             mapreduce(i -> lane_bound_inequality(z; player = i), vcat, 1:num_players),
+            mapreduce(i -> control_bound_inequality(z, i), vcat, 1:num_players),
             mapreduce(i -> speed_limit_preference(; player = i)(z, θ), vcat, 1:num_players),
             shared_collision_avoidance(z, θ),
         )
