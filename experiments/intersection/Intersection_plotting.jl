@@ -1,8 +1,6 @@
 # Intersection_plotting.jl -- one combined dashboard per rho for Intersection.jl,
 # plus reusable map/profile helpers and the optional interactive trajectory view.
-# using TrajectoryGamesBase: OpenLoopStrategy
 using CairoMakie: CairoMakie
-# using LaTeXStrings: @L_str
 
 const SERIF_FONT = "TeX Gyre Termes Makie"
 const DEFAULT_PLAYER_COLORS = (:blue, :red, :darkorange, :purple, :seagreen, :magenta)

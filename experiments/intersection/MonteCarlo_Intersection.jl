@@ -20,8 +20,8 @@ For every objective variant and every sampled initial state:
 
 Terms
   scholtes   generate_slacked_scholtes_complete_kkt_system(goop), solved along a complete-system ρ schedule.
-  R, K₀      residual norm at the stage's ρ, and at ρ = 0 with u = 0; always reported as RMS,
-             norm / √(number of equations).
+  K_ρ, K₀    the residual at the stage's ρ, and at ρ = 0 without the Scholtes relaxations; norms are always
+             divided by √m, m = number of equations.
   physical   the trajectory z, ordered player, knot, [px, py, vx, vy, ax, ay];
              [px, py, v, ψ, a, ω] with dynamics_model = :unicycle.
 
@@ -182,20 +182,20 @@ end
 
 """
 Default experiment settings, grouped by purpose; a setting that Intersection.demo also has uses
-demo's name. Replace entries with `run(overrides = (; num_instances = 50))`. 
+demo's name. Replace entries with `run(overrides = (; num_instances = 50))`.
 Saved in results.jls.
 """
 default_settings() = (;
     # Monte Carlo
-    num_instances=100,                             # accepted initial states per objective variant
+    num_instances=100,                           # accepted initial states per objective variant
     rng_seed=123,                                # Xoshiro seed for sampling
-    objective_variants=(:quadratic, :cosh),                 # names in objective_variants(settings); (:quadratic, :cosh)
-    complete_formulations=(:scholtes,),             # names in `builders` (run)
+    objective_variants=(:quadratic, :cosh),      # names in objective_variants(settings)
+    complete_formulations=(:scholtes,),          # names in `builders` (run)
     comparison_modes=(:fixed_primal,),           # add :warmstart to measure changes in the trajectory
     # Scenario (Intersection.jl). Units m, s; state [px, py, vx, vy], or [px, py, v, ψ] for the unicycle;
     # P1 drives along x, P2 along y.
     dynamics_model=:planar_double_integrator,    # or :unicycle, which also changes P2's start (validated_settings)
-    planning_horizon=10,                          # state knots; horizon (planning_horizon - 1) * time_step = 2.7 s
+    planning_horizon=10,                         # state knots; horizon (planning_horizon - 1) * time_step = 2.7 s
     time_step=0.3,
     base_initial_state1=[-6.0, -1.0, 1.5, 0.0],  # unperturbed initial states; sampling perturbs them
     base_initial_state2=[1.0, -5.0, 0.0, 2.0],

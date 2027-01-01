@@ -41,7 +41,7 @@ Terms
   Scholtes   either system with ordinary products relaxed to
              σ ⊙ γ + u = ρ𝟙 with u ≥ 0 (σ ⊙ γ ≤ ρ𝟙), and the lower levels' products to σₖ ⊙ γₘ + ũ = ρ𝟙
              with ũ ≥ 0, whose multipliers ϕ ≥ 0 satisfy ũ ⊙ ϕ + ŭ = ρ𝟙 with ŭ ≥ 0.
-  R, K₀      the residual ‖·‖₂ at the stage's ρ, and at ρ = 0 (for the Scholtes system, with u = ũ = ŭ = 0).
+  K_ρ, K₀    the residual at the stage's ρ, and at ρ = 0 (for the Scholtes system, with u = ũ = ŭ = 0).
 
     julia --project=experiments -e 'include("experiments/random_goop/MonteCarlo_RandomGOOP.jl");
         MonteCarlo_RandomGOOP.run(overrides = (; num_instances = 10, num_levels = 2:3))'
@@ -209,7 +209,7 @@ default_settings() = (;
     nonquadratic_constraint_type=:nonlinear,     # inequalities of the nonquadratic class: :linear or :nonlinear (quadratic: :linear)
     target_exclusion=0.5,                        # probability that a player's inequalities exclude its innermost target
     target_floor=0.25,                           # minimum ‖target‖ of the innermost level (redraw_target)
-    # The solves, in plain ‖·‖₂ (your calls, 2026-10-30; module docstring)
+    # The solves; tolerances are on plain ‖·‖₂, not divided by √m
     #! format: off
     # 15 continuation stages shared by the reduced and complete systems.
     rho_schedule = [1.0, 1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6, 1e-7, 1e-8, 1e-9, 1e-10, 1e-11, 1e-12, 1e-13, 1e-14], # both systems
@@ -230,7 +230,7 @@ default_settings() = (;
     eta_0=1e-4,                                  # initial damping for ProjectedLM and PDIP
     epsilon_0=1e-10,                             # ε₀, the success tolerance on the unperturbed ‖K₀‖₂
     fig3_rho=1e-13,                              # stage for the separate fixed-ρ distance in solves.csv
-    # Start of the legacy reduced system (5.2). Both Scholtes systems use initialize_scholtes!.
+    # Start of the reduced system (5.2). Both Scholtes systems use initialize_scholtes!.
     positive_seed=1.0,                           # nonnegative variables
     positive_floor=1e-10,                        # floor for every nonnegative variable
     # ‖z_complete − z_reduced‖₂ up to this counts as the same solution (pass counts).
@@ -541,7 +541,7 @@ end
 """
 Run the experiment described in the module docstring: for each objective class and K, sample the
 instances, build the systems, warm up, and solve every trial's reduced system and complete solves.
-Writes results.jls (after every solve) and the CSV files to a new directory under `output_dir`, and
+Writes results.jls (every 10 trials) and the CSV files to a new directory under `output_dir`, and
 returns the run's directory, settings, instances, results and metadata.
 """
 function run(; overrides=(;))
@@ -564,7 +564,7 @@ function run(; overrides=(;))
         "the solve stops, accepted, once ‖K₀‖₂ < ε₀ = $(compact(settings.epsilon_0))",
     )
     # Untimed warm-up build, discarded: a session's first build also compiles the builders, which made the
-    # first timed build ≈ 10× slower (run 20261028_231456: quadratic K = 2 reduced 8.9 s, K = 3 0.9 s).
+    # first timed build ≈ 10× slower.
     let class = first(classes), num_levels = first(levels_for(settings.num_levels, class.name))
         print("Warm-up build for $(class.name), K = $num_levels (untimed; discarded)... ")
         seconds = @elapsed redirect_stdout(() -> build_systems(class, num_levels, settings), devnull)
@@ -600,8 +600,6 @@ function run(; overrides=(;))
     print_final_summary(results, settings)
     (; directory, settings, instances, results, metadata)
 end
-# End of Monte Carlo random GOOP experiments
-
 
 # ── Sampling and solves ────────────────────────────────────────────────────────
 
@@ -805,7 +803,7 @@ one's last iterate. The solve is judged at its best stage, as solve_stages choos
 stopping test, with no Newton step. With `gc_before_solve`, a full garbage collection runs first, outside
 the stages' timing: a solve takes 10 ms to a few seconds, and a collection that the previous solves' garbage
 triggers inside it would be timed as part of it. A collection can still fall inside a stage call: late in a
-run, when the saved results make the heap large, one costs 0.3–0.7 s (run 20261112_085029). Each stage
+run, when the saved results make the heap large, one costs 0.3–0.7 s. Each stage
 records the collection time inside its call (`gc_seconds`, stages.csv), and with `exclude_gc_time` its time
 leaves it out, as it leaves out compilation.
 

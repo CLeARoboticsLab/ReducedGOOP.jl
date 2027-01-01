@@ -1,8 +1,4 @@
-#=
-    Common dynamics functions for experiments
-
-    This file contains shared dynamics models used across experiments.
-=#
+# The vehicles' dynamics: the planar double integrator, the unicycle and the bicycle.
 
 function unflatten_trajectory(z, state_dimension, control_dimension)
     Z = reshape(z, state_dimension + control_dimension, :)
@@ -49,7 +45,7 @@ function bicycle_step(x, u; Δt, L = 1.0)
 end
 
 """
-    double_integrator_2d(z, t; Δt, state_dimension=4, control_dimension=2)
+    planar_double_integrator(z, t; Δt, state_dimension = 4, control_dimension = 2)
 
 2D double integrator dynamics constraint (linear).
 State: x = [x, y, vx, vy] (position, velocity)
