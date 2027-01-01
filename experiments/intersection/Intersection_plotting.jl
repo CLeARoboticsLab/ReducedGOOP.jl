@@ -140,7 +140,7 @@ function intersection_report_figure(page)
 
     scale = page.residual_scale
     kkt_history = get(row, "norm_K₀_history", Float64[]) ./ scale
-    relaxed_history = vcat(get(row, "norm_K_ρ_history", Float64[]), row["norm_K_ρ"]) ./ scale
+    relaxed_history = get(row, "norm_K_ρ_history", Float64[]) ./ scale
     eta_history = get(row, "eta_history", Float64[])
     for (column, title, ylabel, values, threshold) in (
         (1, "True KKT residual", "log10(‖K₀‖/√m)", kkt_history, page.tol),
