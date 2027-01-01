@@ -103,10 +103,9 @@ end
 Intersection's yielding guess, or, given the `double_integrator` systems (:unicycle runs), the double
 integrator's solution of the same instance, with that solve as `double_integrator_solve`.
 """
-function instance_inputs(instance, flatten_parameters, dynamics, settings; double_integrator=nothing)
+function instance_inputs(instance, dynamics, settings; double_integrator=nothing)
     initial_state1, initial_state2 = instance.states
     (; θ) = Intersection.build_instance_parameters(
-        flatten_parameters,
         initial_state1,
         initial_state2,
         settings.goal_position1,
@@ -137,10 +136,10 @@ the velocity along ψ; a and ω are the changes between knots. Positions stay th
 so the guess need not satisfy the unicycle dynamics. Returns the guess and the double-integrator solve.
 """
 function double_integrator_guess(double_integrator, instance, settings)
-    (; variant, dynamics, problem, flatten_parameters, reduced_kkt, reduced_workspace) = double_integrator
+    (; variant, dynamics, problem, reduced_kkt, reduced_workspace) = double_integrator
     # The sampled unicycle states [px, py, v, ψ] as double-integrator states [px, py, vx, vy].
     states = [[s[1], s[2], s[3] * cos(s[4]), s[3] * sin(s[4])] for s in instance.states]
-    (; θ, initial_guess) = instance_inputs((; states), flatten_parameters, dynamics, settings)
+    (; θ, initial_guess) = instance_inputs((; states), dynamics, settings)
     # Use stronger initial damping for the auxiliary solve that supplies the unicycle trajectory.
     guess_settings = merge(settings, (;
         dynamics_model=:planar_double_integrator,
@@ -428,12 +427,12 @@ each instance with it first, for the unicycle's initial guess (double_integrator
 """
 function build_double_integrator(variant, settings)
     dynamics = intersection_dynamics(merge(settings, (; dynamics_model=:planar_double_integrator)))
-    (; problem, flatten_parameters) = variant_problem(variant, dynamics, settings)
+    (; problem) = variant_problem(variant, dynamics, settings)
     println("Building the double integrator's reduced KKT system for $(variant.name), for the initial guesses...")
     flush(stdout)
     reduced_kkt = ReducedGOOP.generate_slacked_scholtes_reduced_kkt_system(problem; codegen=:fast_differentiation)
     reduced_workspace = solver_workspace(reduced_kkt, solver_settings(settings)...)
-    (; variant, dynamics, problem, flatten_parameters, reduced_kkt, reduced_workspace)
+    (; variant, dynamics, problem, reduced_kkt, reduced_workspace)
 end
 
 """
@@ -447,7 +446,7 @@ Both LM methods reuse a NewtonStepWorkspace across stages and trials.
 """
 function build_systems(variant, builders, modes, settings)
     dynamics = intersection_dynamics(settings)
-    (; problem, flatten_parameters) = variant_problem(variant, dynamics, settings)
+    (; problem) = variant_problem(variant, dynamics, settings)
     println("Building reduced KKT system for $(variant.name) variant...")
     flush(stdout)
     reduced_construction = @timed ReducedGOOP.generate_slacked_scholtes_reduced_kkt_system(
@@ -518,7 +517,7 @@ function build_systems(variant, builders, modes, settings)
         (; formulation, mode, settings=complete_settings)
         for formulation in formulations for (mode, complete_settings) in zip(modes, check_settings)
     ]
-    (; variant, problem, flatten_parameters, dynamics, reduced_kkt, reduced_workspace, checks, metadata, double_integrator)
+    (; variant, problem, dynamics, reduced_kkt, reduced_workspace, checks, metadata, double_integrator)
 end
 
 """
@@ -526,8 +525,8 @@ Untimed JIT warm-up on `instance`, so measured trials don't pay first-call compi
 solve and one try of every complete check, results discarded. Not related to the :warmstart mode.
 """
 function jit_warmup(systems, instance, settings)
-    (; variant, problem, flatten_parameters, dynamics, reduced_kkt, reduced_workspace, checks, double_integrator) = systems
-    (; θ, initial_guess) = instance_inputs(instance, flatten_parameters, dynamics, settings; double_integrator)
+    (; variant, problem, dynamics, reduced_kkt, reduced_workspace, checks, double_integrator) = systems
+    (; θ, initial_guess) = instance_inputs(instance, dynamics, settings; double_integrator)
     print("Warm-up for $(variant.name) (untimed; compiles every solver path; results discarded)... ")
     flush(stdout)
     seconds = @elapsed begin
@@ -559,14 +558,14 @@ One trial's reduced solve: print the trial banner, solve from the instance's ini
 fills them.
 """
 function solve_reduced_kkt(systems, trial, instance, settings)
-    (; variant, problem, flatten_parameters, dynamics, reduced_kkt, reduced_workspace, checks, double_integrator) = systems
+    (; variant, problem, dynamics, reduced_kkt, reduced_workspace, checks, double_integrator) = systems
     println("\n══ Trial $trial/$(settings.num_instances) · $(variant.name) ══")
     initial_state1, initial_state2 = instance.states
     println("  P1 initial state $(state_label(settings)): $(round.(initial_state1; digits=3))")
     println("  P2 initial state $(state_label(settings)): $(round.(initial_state2; digits=3))")
     flush(stdout)
     (; θ, initial_guess, double_integrator_solve) =
-        instance_inputs(instance, flatten_parameters, dynamics, settings; double_integrator)
+        instance_inputs(instance, dynamics, settings; double_integrator)
     isnothing(double_integrator_solve) || println(
         "  Initial guess: the double integrator's solution of this instance, ‖K₀‖/√m = ",
         compact(double_integrator_solve.validation.rms_K₀),

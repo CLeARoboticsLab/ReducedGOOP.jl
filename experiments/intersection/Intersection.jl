@@ -44,18 +44,109 @@ include(joinpath(@__DIR__, "..", "common", "solves.jl"))
 
 # ── Problem definition ─────────────────────────────────────────────────────────
 
-# The unicycle's control cost also charges its yaw rate as if it moved at least this fast,
-# φ(YAW_COST_SPEED·ω) in m/s², so turning is never free: with φ(v·ω) alone the heading is
-# unpinned whenever v ≈ 0, and flips between its hard limits.
+# With a variant, the unicycle also pays φ(YAW_COST_SPEED·ω) for its yaw rate: φ(v·ω) alone leaves the
+# heading free whenever v ≈ 0, and it flips between its hard limits.
 const YAW_COST_SPEED = 1.0 # m/s
 
+"One player's parameters as a vector. The obstacle is part of θ, but no cost or constraint uses it."
+flatten_parameters(; initial_state, goal_position, obstacle_position) =
+    vcat(initial_state, goal_position, obstacle_position)
+
+"The initial state and the goal position in one player's block of θ."
+unflatten_parameters(θ, state_dimension) =
+    (; initial_state = θ[1:state_dimension], goal_position = θ[(state_dimension + 1):(state_dimension + 2)])
+
 """
-The two-player game as a `ReducedGOOP.ParametricGOOP`, and the function that flattens one player's parameters.
-Each player's preferences run lowest -> highest priority:
+The sum of squared controls, or with a `variant` its cost of the physical acceleration in m/s². The unicycle then
+also pays for its yaw rate (YAW_COST_SPEED).
+"""
+function control_cost((; xs, us), model, variant)
+    isnothing(variant) && return sum(sum(u .^ 2) for u in us)
+    accelerations = (physical_acceleration(model, x, u) for (x, u) in zip(xs, us))
+    cost = sum(variant.objective(a[j], variant.control_scale) for a in accelerations for j in 1:2)
+    model isa Unicycle || return cost
+    cost + sum(variant.objective(YAW_COST_SPEED * u[2], variant.control_scale) for u in us)
+end
+
+"The squared distance of the last position from the goal, or with a `variant` its cost of each coordinate."
+function goal_cost((; xs), goal_position, variant)
+    deviation = xs[end][1:2] .- goal_position
+    isnothing(variant) && return sum(deviation .^ 2)
+    sum(variant.objective(deviation[j], variant.goal_scale) for j in 1:2)
+end
+
+"""
+The constraints h ≥ 0 that keep a knot's state `x` in its player's lane, divided by the lane's full width and
+length. The unicycle also keeps within UNICYCLE_HEADING_LIMIT of its lane heading, scaled the same way.
+"""
+function lane_bounds(x, model; player, map_end, lane_width)
+    xmax, ymax = player == 1 ? (map_end, lane_width) : (lane_width, map_end)
+    xmin, ymin = -xmax, -ymax
+    xscale, yscale = xmax - xmin, ymax - ymin
+    constraints = [
+        (x[1] - xmin) / xscale,
+        (xmax - x[1]) / xscale,
+        (x[2] - ymin) / yscale,
+        (ymax - x[2]) / yscale,
+    ]
+    model isa Unicycle || return constraints
+    (; lower, upper) = unicycle_heading_bounds(player)
+    vcat(constraints, [(x[4] - lower) / (upper - lower), (upper - x[4]) / (upper - lower)])
+end
+
+"The constraints h ≥ 0 that keep a knot's physical acceleration, [a, v·ω] for the unicycle, within its finite bounds."
+function acceleration_bounds(x, u, model, (; lb, ub))
+    acceleration = physical_acceleration(model, x, u)
+    lower, upper = findall(!isinf, lb), findall(!isinf, ub)
+    vcat(acceleration[lower] - lb[lower], ub[upper] - acceleration[upper])
+end
+
+"""
+The penalty of a prioritized constraint h ≥ 0 in the two baselines without a hierarchy: (ϵ − h)^(level + 2) where
+h < ϵ, else 0. It is differentiable where the branches meet, as the solver needs. The GOOP uses preference slacks.
+"""
+smooth_piecewise_preference_objective(h, level; ϵ = 0.0) = ifelse(h ≥ ϵ, 0.0, (ϵ - h)^(level + 2))
+
+"One cost in place of a player's hierarchy: the sum of its costs and of the penalties of its prioritized constraints."
+function scalarized_preference(player_preferences, player_is_prioritized_constraint)
+    function (z, θ)
+        total = 0
+        for (level, preference) in enumerate(player_preferences)
+            value = preference(z, θ)
+            total += player_is_prioritized_constraint[level] ?
+                     sum(smooth_piecewise_preference_objective.(value, level)) : value
+        end
+        total
+    end
+end
+
+"""
+The social equilibrium baseline: one decision maker minimizes the sum of the players' `costs` over both
+trajectories. Its z and θ are a single block each, and the functions of the game get one block per vehicle.
+"""
+function social_problem(costs, equality_constraints, constraints, primal_dimensions, parameter_dimensions)
+    per_vehicle(f) =
+        (z, θ) -> f(BlockArray(collect(z), primal_dimensions), BlockArray(collect(θ), parameter_dimensions))
+    primal_dimension, parameter_dimension = sum(primal_dimensions), sum(parameter_dimensions)
+    ReducedGOOP.ParametricGOOP(
+        BlockArray(zeros(primal_dimension), [primal_dimension]),
+        BlockArray(zeros(parameter_dimension), [parameter_dimension]);
+        preferences = [[per_vehicle((z, θ) -> sum(cost(z, θ) for cost in costs))]],
+        is_prioritized_constraint = [[false]],
+        equality_constraints = [per_vehicle((z, θ) -> mapreduce(f -> f(z, θ), vcat, equality_constraints))],
+        inequality_constraints = [per_vehicle(constraints)],
+    )
+end
+
+"""
+The two-player game as a `ReducedGOOP.ParametricGOOP`. Each player's preferences run lowest -> highest priority:
     P1: [control, speed (prioritized constraint), goal]
     P2: [control, goal, speed (prioritized constraint)]
 The control and goal costs are sums of squares. A `variant` replaces them by its own
 `(; objective, control_scale, goal_scale)`, with the control cost on the physical acceleration.
+
+Two baselines drop the hierarchy. `use_scalarized_baseline` gives each player one cost (scalarized_preference), and
+`use_social_equilibrium_baseline` gives both players' sum to one decision maker, with the speed limits also hard.
 """
 function get_setup(
     num_players;
@@ -72,285 +163,74 @@ function get_setup(
     use_social_equilibrium_baseline = false,
 )
     num_players == 2 || error("Intersection setup currently expects exactly two players.")
-    player_speed_bounds(1; min_speed, max_speed) # Validate configurable caps.
+    player_speed_bounds(1; min_speed, max_speed) # throws for invalid speed caps
     all(v -> isfinite(v) && v > 0, (map_end, lane_width)) ||
         throw(ArgumentError("map_end and lane_width must be finite and positive"))
 
-    state_dimension = dynamics.state_dimension
-    control_dimension = dynamics.control_dimension
-    dynamics_dimension = state_dimension + control_dimension
+    (; model, state_dimension, control_dimension) = dynamics
+    players = 1:num_players
+    primal_dimensions = fill((state_dimension + control_dimension) * planning_horizon, num_players)
+    parameter_dimensions = fill(state_dimension + 4, num_players) # initial state, goal and obstacle positions
 
-    primals_per_player = dynamics_dimension * planning_horizon
-    primal_dimensions = fill(primals_per_player, num_players)
-    parameter_dimensions = fill(state_dimension + 4, num_players) # (state, goal, obstacle)
+    trajectory(z, player) = unflatten_trajectory(z[Block(player)], state_dimension, control_dimension)
+    parameters(θ, player) = unflatten_parameters(θ[Block(player)], state_dimension)
 
-    dummy_primals = BlockArray(zeros(sum(primal_dimensions)), primal_dimensions)
-    dummy_parameters = BlockArray(zeros(sum(parameter_dimensions)), parameter_dimensions)
-
-    unflatten_parameters = function (θ)
-        θ_iter = Iterators.Stateful(θ)
-        initial_state = first(θ_iter, state_dimension)
-        goal_position = first(θ_iter, 2)
-        obstacle_position = first(θ_iter, 2)
-        (; initial_state, goal_position, obstacle_position)
+    control(player) = (z, _) -> control_cost(trajectory(z, player), model, variant)
+    goal(player) = (z, θ) -> goal_cost(trajectory(z, player), parameters(θ, player).goal_position, variant)
+    speed(player) = (z, _) -> mapreduce(vcat, trajectory(z, player).xs) do x
+        speed_limit_constraints(model, x; player, min_speed, max_speed)
     end
 
-    function flatten_parameters(; initial_state, goal_position, obstacle_position)
-        vcat(initial_state, goal_position, obstacle_position)
-    end
-
-    # The penalty of a prioritized constraint h ≥ 0 in the two optional baselines without a hierarchy
-    # (use_scalarized_baseline, use_social_equilibrium_baseline): (ϵ − h)^(level + 2) where h < ϵ, else 0,
-    # differentiable where the branches meet, as the solver needs. The GOOP uses preference slacks instead.
-    function smooth_piecewise_preference_objective(preference, level; ϵ = 0.0)
-        ifelse(preference ≥ ϵ, 0.0, (ϵ - preference)^(level + 2))
-    end
-
-    trajectory(z; player) =
-        unflatten_trajectory(z[Block(player)], state_dimension, control_dimension)
-
-    # Normalizing lane and speed inequalities by their bound ranges improves
-    # numerical scaling and can help solver convergence.
-    function lane_bounds(x; player)
-        px = x[1]
-        py = x[2]
-        xmax, ymax = if player == 1
-            (map_end, lane_width)
-        elseif player == 2
-            (lane_width, map_end)
-        else
-            error("Lane bounds are only defined for players 1 and 2.")
-        end
-        xmin, ymin = -xmax, -ymax
-        xscale, yscale = xmax - xmin, ymax - ymin
-        rows = [
-            (px - xmin) / xscale,
-            (xmax - px) / xscale,
-            (py - ymin) / yscale,
-            (ymax - py) / yscale,
-        ]
-        dynamics.model isa Unicycle || return rows
-        # The unicycle also keeps within UNICYCLE_HEADING_LIMIT of its lane heading (no turning
-        # around), scaled like the lane rows.
-        (; lower, upper) = unicycle_heading_bounds(player)
-        vcat(rows, [(x[4] - lower) / (upper - lower), (upper - x[4]) / (upper - lower)])
-    end
-
-    function lane_bound_inequality(z; player)
-        (; xs) = trajectory(z; player)
-        mapreduce(x -> lane_bounds(x; player), vcat, xs)
-    end
-
-    function control_objective(; player)
-        function (z, _)
-            (; xs, us) = trajectory(z; player)
-            isnothing(variant) && return sum(sum(u .^ 2) for u in us)
-            # The physical acceleration in m/s² for both models: the unicycle's [a, v·ω], not [a, ω].
-            accelerations = (physical_acceleration(dynamics.model, x, u) for (x, u) in zip(xs, us))
-            cost = sum(variant.objective(a[j], variant.control_scale) for a in accelerations for j in 1:2)
-            dynamics.model isa Unicycle || return cost
-            cost + sum(variant.objective(YAW_COST_SPEED * u[2], variant.control_scale) for u in us)
-        end
-    end
-
-    function goal_objective(; player)
-        function (z, θ)
-            (; xs, us) = trajectory(z; player)
-            (; goal_position) = unflatten_parameters(θ[Block(player)])
-            goal_deviation = xs[end][1:2] .- goal_position
-            isnothing(variant) && return sum(goal_deviation .^ 2) #+ sum(smooth_piecewise_preference_objective.(control_bound_inequality(z, player), player))
-            sum(variant.objective(goal_deviation[j], variant.goal_scale) for j in 1:2)
-        end
-    end
-
-    function speed_limit_preference(; player)
-        function (z, _)
-            (; xs) = trajectory(z; player)
-            mapreduce(vcat, 1:length(xs)) do t
-                if dynamics.model isa Union{PlanarDoubleIntegrator, Unicycle}
-                    speed_limit_constraints(dynamics.model, xs[t];
-                        player, min_speed, max_speed)
-                else
-                    speed_limit_constraints(dynamics.model, xs[t];
-                        speed_limit = max_speed)
-                end
-            end
-        end
-    end
-
-    control_bound_inequality = function (z, i)
-        (; lb, ub) = control_bounds
-        lb_mask = findall(!isinf, lb)
-        ub_mask = findall(!isinf, ub)
-        (; xs, us) = trajectory(z; player = i)
-        # Bounds on each knot's physical acceleration: for the unicycle [a, v·ω], not [a, ω].
-        mapreduce(vcat, zip(xs, us)) do (x, u)
-            acceleration = physical_acceleration(dynamics.model, x, u)
-            vcat(acceleration[lb_mask] - lb[lb_mask], ub[ub_mask] - acceleration[ub_mask])
-        end
-    end
-
-    function shared_collision_avoidance(z, _)
-        trajectories = map(i -> trajectory(z; player = i), 1:num_players)
-        xs = map(trajectory -> trajectory.xs, trajectories)
-        @assert length(xs) == num_players
-        mapreduce(vcat, 2:length(xs[1])) do t
-            [sum((xs[1][t][1:2] - xs[2][t][1:2]) .^ 2) - collision_avoidance^2]
-        end
-    end
-
-    # Each player carries its own lane bounds and the shared collision avoidance
-    # as hard inequalities, with its own duals. Speed limits are preferences below.
-    inequality_constraints = [
-        (z, θ) -> vcat(
-            lane_bound_inequality(z; player = i),
-            control_bound_inequality(z, i),
-            # speed_limit_preference(; player = i)(z, θ),
-            shared_collision_avoidance(z, θ),
-        ) for i in 1:num_players
-    ]
-
-    player_equality_constraints = [
-        function (z, θ)
-            (; xs, us) = trajectory(z; player = i)
-            (; initial_state) = unflatten_parameters(θ[Block(i)])
-
-            initial_state_constraint = xs[1] - initial_state
-            dynamics_constraints = mapreduce(vcat, 1:(length(xs) - 1)) do t
-                # xs[t] - dynamics(xs[t-1], us[t-1], t)
-                dynamics.residual(z[Block(i)], t)
-            end
-
-            vcat(
-                initial_state_constraint,
-                dynamics_constraints,
-            )
-        end for i in 1:num_players
-    ]
-
-    equality_constraints = player_equality_constraints
-
+    # [lowest priority, ..., highest priority]
     preferences = [
-        [
-            # Minimize control effort
-            control_objective(; player = 1),
-
-            # Speed limit preference
-            speed_limit_preference(; player = 1),
-
-            # Reach the goal (highest priority for P1)
-            goal_objective(; player = 1),
-
-        ],
-        [
-            # Minimize control effort
-            control_objective(; player = 2),
-
-            # Reach the goal
-            goal_objective(; player = 2),
-
-            # Speed limit preference (highest priority for P2)
-            speed_limit_preference(; player = 2),
-        ],
+        [control(1), speed(1), goal(1)],
+        [control(2), goal(2), speed(2)],
     ]
-
-    # Preference hierarchy: [lowest priority, ..., highest priority]
     is_prioritized_constraint = [[false, true, false], [false, false, true]]
 
-    function build_goop_problem()
-        @timeit TO "ParametricGOOP construction" begin
-            ReducedGOOP.ParametricGOOP(
-                dummy_primals,
-                dummy_parameters;
-                preferences = use_scalarized_baseline ? scalarized_preferences :
-                              preferences,
-                is_prioritized_constraint = use_scalarized_baseline ?
-                                            scalarized_is_prioritized_constraint :
-                                            is_prioritized_constraint,
-                equality_constraints,
-                inequality_constraints,
-            )
-        end
-    end
-
-    function evaluate_preference_level(preference, is_constraint, level, z, θ)
-        preference_value = preference(z, θ)
-        if is_constraint
-            return sum(smooth_piecewise_preference_objective.(preference_value, level))
-        end
-        preference_value
-    end
-
-    function scalarized_player_preference(
-        player_preferences,
-        player_is_prioritized_constraint,
-    )
-        @assert length(player_preferences) == length(player_is_prioritized_constraint)
-
+    equality_constraints = map(players) do player
         function (z, θ)
-            accumulated_preference = 0
-            for (level, (preference, is_constraint)) in
-                enumerate(zip(player_preferences, player_is_prioritized_constraint))
-                accumulated_preference +=
-                    evaluate_preference_level(preference, is_constraint, level, z, θ)
-            end
-            accumulated_preference
-        end
-    end
-
-    " Scalarized baseline (Nash / no hierarchy): flattens hierarchical preferences into a single objective per player"
-    scalarized_player_preferences =
-        map(scalarized_player_preference, preferences, is_prioritized_constraint)
-    scalarized_preferences =
-        [[preference] for preference in scalarized_player_preferences]
-    scalarized_is_prioritized_constraint = [[false] for _ in scalarized_preferences]
-
-    " Social equilibrium (no Nash / no hierarchy) baseline: sum of all players' preferences, single optimization problem"
-    objective = function (z, θ)
-        accumulated_objective = 0
-        for preference in scalarized_player_preferences
-            accumulated_objective += preference(z, θ)
-        end
-        accumulated_objective
-    end
-    equality_constraint = function (z, θ)
-        mapreduce(f -> f(z, θ), vcat, player_equality_constraints)
-    end
-    inequality_constraint = function (z, θ)
-        vcat(
-            mapreduce(i -> lane_bound_inequality(z; player = i), vcat, 1:num_players),
-            mapreduce(i -> control_bound_inequality(z, i), vcat, 1:num_players),
-            mapreduce(i -> speed_limit_preference(; player = i)(z, θ), vcat, 1:num_players),
-            shared_collision_avoidance(z, θ),
-        )
-    end
-    primal_dimension = sum(primal_dimensions)
-    parameter_dimension = sum(parameter_dimensions)
-    function build_social_problem()
-        # One decision maker controls both trajectories. Restore the two vehicle
-        # blocks inside the callbacks used by the existing objective/constraints.
-        vehicle_blocks(f) = (z, θ) -> f(
-            BlockArray(collect(z), primal_dimensions),
-            BlockArray(collect(θ), parameter_dimensions),
-        )
-        @timeit TO "social ParametricGOOP construction" begin
-            ReducedGOOP.ParametricGOOP(
-                BlockArray(zeros(primal_dimension), [primal_dimension]),
-                BlockArray(zeros(parameter_dimension), [parameter_dimension]);
-                preferences = [[vehicle_blocks(objective)]],
-                is_prioritized_constraint = [[false]],
-                equality_constraints = [vehicle_blocks(equality_constraint)],
-                inequality_constraints = [vehicle_blocks(inequality_constraint)],
+            (; xs) = trajectory(z, player)
+            vcat(
+                xs[1] - parameters(θ, player).initial_state,
+                mapreduce(t -> dynamics.residual(z[Block(player)], t), vcat, 1:(length(xs) - 1)),
             )
         end
     end
 
-    # Build problem
-    problem = @timeit TO "preference and constraint construction" begin
-        use_social_equilibrium_baseline ? build_social_problem() : build_goop_problem()
+    lane(z, player) =
+        mapreduce(x -> lane_bounds(x, model; player, map_end, lane_width), vcat, trajectory(z, player).xs)
+    function acceleration(z, player)
+        (; xs, us) = trajectory(z, player)
+        mapreduce((x, u) -> acceleration_bounds(x, u, model, control_bounds), vcat, xs, us)
     end
+    function collision(z)
+        xs1, xs2 = trajectory(z, 1).xs, trajectory(z, 2).xs
+        [sum((xs1[t][1:2] - xs2[t][1:2]) .^ 2) - collision_avoidance^2 for t in 2:length(xs1)]
+    end
+    inequality_constraints =
+        [(z, θ) -> vcat(lane(z, player), acceleration(z, player), collision(z)) for player in players]
 
-    (; problem, flatten_parameters)
+    costs = map(scalarized_preference, preferences, is_prioritized_constraint)
+    if use_social_equilibrium_baseline
+        constraints(z, θ) = vcat(
+            mapreduce(player -> lane(z, player), vcat, players),
+            mapreduce(player -> acceleration(z, player), vcat, players),
+            mapreduce(player -> speed(player)(z, θ), vcat, players),
+            collision(z),
+        )
+        problem = social_problem(costs, equality_constraints, constraints, primal_dimensions, parameter_dimensions)
+        return (; problem)
+    end
+    problem = ReducedGOOP.ParametricGOOP(
+        BlockArray(zeros(sum(primal_dimensions)), primal_dimensions),
+        BlockArray(zeros(sum(parameter_dimensions)), parameter_dimensions);
+        preferences = use_scalarized_baseline ? [[cost] for cost in costs] : preferences,
+        is_prioritized_constraint = use_scalarized_baseline ? [[false] for _ in costs] : is_prioritized_constraint,
+        equality_constraints,
+        inequality_constraints,
+    )
+    (; problem)
 end
 
 # ── Experiment entry point ─────────────────────────────────────────────────────
@@ -427,7 +307,7 @@ function demo(;
     )
 
     @timeit TO "problem setup" begin
-        (; problem, flatten_parameters) = get_setup(
+        (; problem) = get_setup(
             num_players;
             dynamics,
             control_bounds,
@@ -572,7 +452,6 @@ function demo(;
 
         (; θ1, θ2, θ) =
             @timeit TO "instance parameter construction" build_instance_parameters(
-                flatten_parameters,
                 initial_state1,
                 initial_state2,
                 goal_position1,
@@ -908,10 +787,8 @@ A knot's acceleration in m/s², which the control bounds limit: the double integ
 physical_acceleration(::DynamicsModel, _, u) = u
 physical_acceleration(::Unicycle, x, u) = [u[1], x[3] * u[2]]
 
-function speed_limit_constraints(::Bicycle, x; speed_limit = 1.5)
-    speed = x[3]
-    return vcat(speed, -speed + speed_limit) # 0 ≤ speed ≤ speed_limit
-end
+"The bicycle's speed preference: 0 ≤ v ≤ max_speed for both players, unscaled. It has no cross-lane cap."
+speed_limit_constraints(::Bicycle, x; player = 1, min_speed = 1.0, max_speed = 3.0) = [x[3], -x[3] + max_speed]
 
 function sample_initial_state(
     ::PlanarDoubleIntegrator,
@@ -953,7 +830,6 @@ function extract_player_strategies(
 end
 
 function build_instance_parameters(
-    flatten_parameters,
     initial_state1,
     initial_state2,
     goal_position1,
