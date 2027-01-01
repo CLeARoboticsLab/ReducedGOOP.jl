@@ -38,7 +38,7 @@ end
 "Save a Makie figure with retries on transient filesystem errors."
 function save_figure(path, figure)
     _with_filesystem_retry(
-        () -> CairoMakie.save(path, figure);
+        () -> CairoMakie.save(path, figure; backend = CairoMakie);
         description = "figure save to $(path)",
     )
 end

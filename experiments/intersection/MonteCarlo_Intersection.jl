@@ -374,7 +374,7 @@ function validated_settings(overrides)
     settings = merged_settings(default_settings(), overrides)
     if is_unicycle(settings)
         unicycle_start = (; base_initial_state2=[1.0, -5.0, 2.0, π/2], perturbation_scale2=[0.3, 0.3, 0.15, 0.0])
-        settings = merge(settings, unicycle_start, overrides)
+        settings = merge(merge(settings, unicycle_start), overrides)
     end
     settings.dynamics_model in (:planar_double_integrator, :unicycle) ||
         error("dynamics_model must be :planar_double_integrator or :unicycle")

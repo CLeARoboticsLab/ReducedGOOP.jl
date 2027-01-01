@@ -365,9 +365,10 @@ function demo(;
         solution_record(stage, output, options, kkt; strategies = strategies(output.x), warmstart_strategies)
     end
     (; run_dir, problem_data_dir, solution_data_dir, plots_dir) = prepare_intersection_output_dirs(run_id; debug)
-    for (ρ, solution) in zip(rho_schedule, solutions)
+    for solution in solutions
         suffix = solved ? "" : "_attempt_1_failed"
-        JLD2.save_object(joinpath(solution_data_dir, "solution_dict_instance_1_rho$(ρ)$(suffix).jld2"), solution)
+        path = joinpath(solution_data_dir, "solution_dict_instance_1_rho$(solution["rho"])$(suffix).jld2")
+        JLD2.save_object(path, solution)
     end
     if solved
         instance = Dict(
@@ -413,7 +414,8 @@ end
 "One report page per ρ in `plots_dir`, and with show_interactive_trajectory an HTML view of each trajectory."
 function plot_demo(plots_dir, solutions, settings; θ1, θ2, dynamics_model, tol, residual_scale)
     (; map_end, lane_width, goal_position1, goal_position2, collision_avoidance) = settings
-    for (ρ, solution) in zip(settings.rho_schedule, solutions)
+    for solution in solutions
+        ρ = solution["rho"]
         page = (; settings..., solution, rho = ρ, dynamics_model, timestep = settings.time_step, tol, residual_scale)
         path = joinpath(plots_dir, "Intersection_instance_1_rho$(ρ)_attempt_1.pdf")
         @timeit TO "plots" save_figure(path, intersection_report_figure(page))
