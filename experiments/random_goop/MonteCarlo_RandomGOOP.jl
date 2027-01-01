@@ -827,18 +827,17 @@ function solve_system(formulation, problem, θ, initial_guess, settings; context
     )
     (; stages, best_stage, solution, output, validation) = solve_stages(
         kkt, problem, θ, settings.rho_schedule;
+        method=solver_method(formulation.solver),
+        start,
+        stage_options=[stage_options(formulation, settings, ρ) for ρ in settings.rho_schedule],
         tol=settings.epsilon_0,
         scale=1,
         columns=z -> @sprintf("%9.3f %10.2e", norm(z), ReducedGOOP.is_feasible(problem, z, θ).worst),
         io,
         exclude_gc=settings.exclude_gc_time,
         stop_at_failed_step=true,
-    ) do ρ, previous
-        initial = isnothing(previous) ? start : copy(previous.z)
-        options = stage_options(formulation, settings, ρ)
-        timed = @timed ReducedGOOP.solve(solver_method(formulation.solver), kkt, θ; z₀=initial, options, solve_keywords...)
-        (; initial, final=copy(timed.value.z), timed, options)
-    end
+        solve_keywords...,
+    )
     (;
         accepted=validation.accepted,
         validation,

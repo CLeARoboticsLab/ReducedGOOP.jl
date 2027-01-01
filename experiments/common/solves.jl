@@ -82,11 +82,17 @@ function validate_solution(problem, θ, z; r, k₀, rms_K_ρ, rms_K₀, sign_vio
     )
 end
 
+"Solve `kkt` from `initial` at the one ρ of `options`. Returns the final iterate and @timed of the solver call."
+function solve_one_stage(method, kkt, θ, initial; options, solve_keywords...)
+    timed = @timed ReducedGOOP.solve(method, kkt, θ; z₀=initial, options, solve_keywords...)
+    (; final=copy(timed.value.z), timed)
+end
+
 """
-One solve of `kkt` down `ρ_schedule`, judged at its best stage: the first with the lowest ‖K₀‖₂, where a non-finite
-residual counts as Inf. `stage_solve(ρ, previous)` solves one stage, where `previous` is the solver's result of the
-stage before (`nothing` at first), and returns `(; initial, final, timed, options)`: the iterates of `kkt` the stage
-started from and ended at, copied since they are saved, @timed around the solver call, and the solver's options.
+One solve of `kkt` by `method` down `ρ_schedule`, judged at its best stage: the first with the lowest ‖K₀‖₂, where
+a non-finite residual counts as Inf. The first stage starts at `start` and each later one at a copy of the result
+before it, except at the ρ in `reset_at`, where ReducedGOOP.warm_start rebuilds its slacks and signed multipliers.
+`stage_options` holds the solver's options for each ρ, and `solve_keywords` go to every solver call.
 
 Prints a table row per stage; `columns(z)` gives the study's own part of it for the trajectory z. Residual norms are
 divided by `scale` before they are printed and compared with `tol`. Every ρ is solved, whatever the stages before it
@@ -96,14 +102,26 @@ Returns `(; stages, best_stage, solution, output, validation)`: the record of ev
 its iterate, the solver's result there, and validate_solution of it.
 """
 function solve_stages(
-    stage_solve, kkt, problem, θ, ρ_schedule;
-    tol, scale, columns, io=stdout, parameter=:rho, exclude_gc=false, stop_at_failed_step=false,
+    kkt, problem, θ, ρ_schedule;
+    method, start, stage_options, reset_at=(), s_floor=1e-8, tol, scale, columns, io=stdout, parameter=:rho,
+    exclude_gc=false, stop_at_failed_step=false, solve_keywords...,
 )
     r, k₀ = zeros(kkt.kkt_dimension), zeros(kkt.kkt_dimension)
     stages = Any[]
-    previous, best = nothing, nothing
-    for ρ in ρ_schedule
-        (; initial, final, timed, options) = stage_solve(ρ, previous)
+    initial, previous, best = start, nothing, nothing
+    for (ρ, options) in zip(ρ_schedule, stage_options)
+        if !isnothing(previous)
+            if ρ in reset_at # is this ρ in the list of ρ values to reset at?
+                initial = ReducedGOOP.warm_start(kkt, θ, previous, ρ; s_floor) # reset
+            else
+                initial = copy(previous.z) # continue with full z
+            end
+            # Note: the following rule is more mathematical (it leaves K₀ unchanged and starts closer to satisfying
+            # the new ρ's equations) and worth trying for future work.
+            # initial = copy(previous.z)
+            # initial[kkt.relaxation_dims] .*= ρ / previous.ρ
+        end
+        (; final, timed) = solve_one_stage(method, kkt, θ, initial; options, solve_keywords...)
         output = timed.value
         push!(stages, stage_record(; ρ, parameter, timed, initial, final, exclude_gc))
         kkt.K_ρ!(r, final; θ, ρ)

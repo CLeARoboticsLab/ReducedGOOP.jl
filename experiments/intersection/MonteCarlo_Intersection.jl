@@ -995,28 +995,26 @@ function solve_reduced(reduced_kkt, problem, θ, initial_guess, settings; worksp
         attempt_settings = merge(settings, overrides)
         label = attempt == 1 ? context : "$context | CLM retry $(attempt - 1)"
         print_kkt_header("$label | reduced KKT | $(solver_label(attempt_settings))"; KKT_TABLE..., io)
+        (; rho_schedule, tol, s_floor) = attempt_settings
+        start = ReducedGOOP.initialize_scholtes!(
+            zeros(reduced_kkt.variable_dimension), reduced_kkt, θ, initial_guess, first(rho_schedule); s_floor,
+        )
+        # At small ρ, resetting the slacks and multipliers can undo earlier residual reductions.
+        reset_at = solver === :constrained_lm ? filter(>(attempt_settings.reuse_from_ρ), rho_schedule) : rho_schedule
         result = solve_stages(
-            reduced_kkt, problem, θ, attempt_settings.rho_schedule;
-            attempt_settings.tol,
+            reduced_kkt, problem, θ, rho_schedule;
+            method=solver_method(solver),
+            start,
+            stage_options=[solver_options(attempt_settings; ρ, tol, residual_scale) for ρ in rho_schedule],
+            reset_at,
+            s_floor,
+            tol,
             scale=residual_scale,
             columns=z -> trajectory_columns(z, settings),
             io,
             parameter=:rho_reduced,
-        ) do ρ, previous
-            w₀ = if isnothing(previous)
-                ReducedGOOP.initialize_scholtes!(
-                    zeros(reduced_kkt.variable_dimension), reduced_kkt, θ, initial_guess, ρ; attempt_settings.s_floor,
-                )
-            elseif solver === :constrained_lm && ρ <= attempt_settings.reuse_from_ρ
-                # At small ρ, resetting the slacks and multipliers can undo earlier residual reductions.
-                copy(previous.z)
-            else
-                ReducedGOOP.warm_start(reduced_kkt, θ, previous, ρ; attempt_settings.s_floor)
-            end
-            options = solver_options(attempt_settings; ρ, attempt_settings.tol, residual_scale)
-            timed = @timed ReducedGOOP.solve(solver_method(solver), reduced_kkt, θ; z₀=w₀, options, workspace)
-            (; initial=w₀, final=copy(timed.value.z), timed, options)
-        end
+            workspace,
+        )
         push!(attempts, result)
         result.validation.accepted && break
     end
@@ -1114,6 +1112,18 @@ function fixed_primal_formulation(kkt)
     (; free, physical, system, dimensions=(; rows=kkt.kkt_dimension, columns=length(free), full_columns=kkt.variable_dimension))
 end
 
+"The solver `method` with the trajectory held at its value in z₀; `fixed` is the system's fixed_primal_formulation."
+struct FixedPrimal{M,F}
+    method::M
+    fixed::F
+end
+
+function ReducedGOOP.solve((; method, fixed)::FixedPrimal, kkt, θ; z₀, options, workspace)
+    x = z₀[fixed.physical]
+    output = ReducedGOOP.solve(method, fixed.system, [θ; x]; z₀=z₀[fixed.free], options, workspace)
+    merge(output, (; x, z=[x; output.z]))
+end
+
 """
 Index map used to start complete solves: `complete_y[destination] .= reduced_w[source]`.
 Maps every preference slack and each player's innermost equality multipliers. The reduced system names these by player, level
@@ -1179,15 +1189,12 @@ function solve_complete(
     reduced_output=nothing,
 )
     (; complete_kkt) = formulation
-    # :warmstart solves the whole complete system. :fixed_primal solves the fixed-primal system,
-    # whose unknowns are the free columns and whose parameters are [θ; x], so x cannot move.
-    fixed_mode = mode.name === :fixed_primal
-    system = fixed_mode ? formulation.fixed.system : complete_kkt
-    workspace = fixed_mode ? formulation.fixed_workspace : formulation.workspace
-    parameters = fixed_mode ? [θ; physical] : θ
-    unknowns = fixed_mode ? formulation.fixed.free : Colon()
     residual_scale = sqrt(complete_kkt.kkt_dimension)
     (; solver) = solver_settings(settings)
+    # :warmstart solves the whole complete system, :fixed_primal the one where the trajectory cannot move.
+    fixed_mode = mode.name === :fixed_primal
+    method = fixed_mode ? FixedPrimal(solver_method(solver), formulation.fixed) : solver_method(solver)
+    workspace = fixed_mode ? formulation.fixed_workspace : formulation.workspace
     attempts = Any[]
     # Projected LM can retry with a different η₀ from the same initial point.
     # Changing the starting ρ or slack floor requires a new initialization.
@@ -1206,21 +1213,19 @@ function solve_complete(
             KKT_TABLE...,
             io,
         )
+        (; rho_schedule) = attempt_settings
+        tol = settings.complete_tol
         (; stages, best_stage, solution, validation) = solve_stages(
-            complete_kkt, problem, θ, attempt_settings.rho_schedule;
-            tol=settings.complete_tol,
+            complete_kkt, problem, θ, rho_schedule;
+            method,
+            start=attempt_initial,
+            stage_options=[solver_options(attempt_settings; ρ, tol, residual_scale) for ρ in rho_schedule],
+            tol,
             scale=residual_scale,
             columns=z -> trajectory_columns(z, settings),
             io,
-        ) do ρ, previous
-            y = copy(attempt_initial)
-            isnothing(previous) || (y[unknowns] .= previous.z)
-            options = solver_options(attempt_settings; ρ, tol=settings.complete_tol, residual_scale)
-            timed = @timed ReducedGOOP.solve(solver_method(solver), system, parameters; z₀=y[unknowns], options, workspace)
-            y_final = copy(y)
-            y_final[unknowns] .= timed.value.z
-            (; initial=y, final=y_final, timed, options)
-        end
+            workspace,
+        )
         accepted = validation.accepted
         push!(
             attempts,
