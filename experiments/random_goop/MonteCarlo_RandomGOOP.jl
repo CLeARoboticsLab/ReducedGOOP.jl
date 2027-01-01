@@ -570,28 +570,33 @@ function run(; overrides=(;))
         seconds = @elapsed redirect_stdout(() -> build_systems(class, num_levels, settings), devnull)
         println("done in $(round(seconds; digits=1)) s")
     end
-    for class in classes, num_levels in levels_for(settings.num_levels, class.name)
-        class_instances = sample_instances(instance_rng(class, num_levels, settings), class, num_levels, settings)
-        push!(instances, (; class=class.name, num_levels, instances=class_instances))
-        systems = build_systems(class, num_levels, settings)
-        push!(metadata, systems.metadata)
-        save()
-        warmup = jit_warmup(systems, first(class_instances), settings)
-        # The warm-up's one-time costs join this system's metadata (setup.csv).
-        metadata[end] = merge(metadata[end], (; warmup))
-        # Warm-up results are discarded; every measured trial starts afresh.
-        for (trial, instance) in enumerate(class_instances)
-            record = solve_reduced_kkt(systems, trial, instance, settings)
-            # `record.checks` is filled in place below. The record already in `results` sees each
-            # push, so every save stores the progress so far.
-            push!(results, record)
-            isnothing(systems.complete) || push!(record.checks, check_complete_kkt(record, systems, systems.complete, settings))
-            # results.jls grows to hundreds of MB over a full run, so it is rewritten every 10 trials and
-            # after the last trial of each class and K, not after every solve.
-            (trial % 10 == 0 || trial == length(class_instances)) && save()
-            done += 1
-            print_progress(done, total, "trials")
+    try
+        for class in classes, num_levels in levels_for(settings.num_levels, class.name)
+            class_instances = sample_instances(instance_rng(class, num_levels, settings), class, num_levels, settings)
+            push!(instances, (; class=class.name, num_levels, instances=class_instances))
+            systems = build_systems(class, num_levels, settings)
+            push!(metadata, systems.metadata)
+            save()
+            warmup = jit_warmup(systems, first(class_instances), settings)
+            # The warm-up's one-time costs join this system's metadata (setup.csv).
+            metadata[end] = merge(metadata[end], (; warmup))
+            # Warm-up results are discarded; every measured trial starts afresh.
+            for (trial, instance) in enumerate(class_instances)
+                record = solve_reduced_kkt(systems, trial, instance, settings)
+                # `record.checks` is filled in place below. The record already in `results` sees each
+                # push, so every save stores the progress so far.
+                push!(results, record)
+                isnothing(systems.complete) || push!(record.checks, check_complete_kkt(record, systems, systems.complete, settings))
+                # results.jls grows to hundreds of MB over a full run, so it is rewritten every 10 trials and
+                # after the last trial of each class and K, not after every solve.
+                (trial % 10 == 0 || trial == length(class_instances)) && save()
+                done += 1
+                print_progress(done, total, "trials")
+            end
         end
+    catch
+        save()
+        rethrow()
     end
     println()
     export_csv(directory)

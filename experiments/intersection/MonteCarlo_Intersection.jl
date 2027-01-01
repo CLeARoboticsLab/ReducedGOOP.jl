@@ -695,25 +695,30 @@ function run(; overrides=(;))
     builders = filter(b -> b.name in settings.complete_formulations, builders)
     total, done = length(variants) * length(instances) * length(builders) * length(modes), 0
     println(tolerance_line(settings))
-    for variant in variants
-        systems = build_systems(variant, builders, modes, settings)
-        push!(metadata, systems.metadata)
-        jit_warmup(systems, first(instances), settings)
-        # Warm-up results are discarded; every measured trial rebuilds its starts.
-        for (trial, instance) in enumerate(instances)
-            record = solve_reduced_kkt(systems, trial, instance, settings)
-            push!(results, record)
-            for check in systems.checks
-                push!(record.checks, check_complete_kkt(record, systems, check, settings))
-                done += 1
-                # One bar line per complete check that ran; skipped checks advance it once, below.
-                record.reduced.accepted && print_progress(done, total, "checks")
+    try
+        for variant in variants
+            systems = build_systems(variant, builders, modes, settings)
+            push!(metadata, systems.metadata)
+            jit_warmup(systems, first(instances), settings)
+            # Warm-up results are discarded; every measured trial rebuilds its starts.
+            for (trial, instance) in enumerate(instances)
+                record = solve_reduced_kkt(systems, trial, instance, settings)
+                push!(results, record)
+                for check in systems.checks
+                    push!(record.checks, check_complete_kkt(record, systems, check, settings))
+                    done += 1
+                    # One bar line per complete check that ran; skipped checks advance it once, below.
+                    record.reduced.accepted && print_progress(done, total, "checks")
+                end
+                record.reduced.accepted || print_progress(done, total, "checks")
+                # results.jls grows to hundreds of MB over a full run, so it is rewritten every 10 trials and
+                # after the last trial of each variant, not after every solve.
+                (trial % 10 == 0 || trial == length(instances)) && save()
             end
-            record.reduced.accepted || print_progress(done, total, "checks")
-            # results.jls grows to hundreds of MB over a full run, so it is rewritten every 10 trials and
-            # after the last trial of each variant, not after every solve.
-            (trial % 10 == 0 || trial == length(instances)) && save()
         end
+    catch
+        save()
+        rethrow()
     end
     println()
     plot_results(directory)
