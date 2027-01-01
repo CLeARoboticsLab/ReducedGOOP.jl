@@ -670,6 +670,7 @@ prints pass counts and achieved-residual statistics at the end. Returns the run'
 settings, instances, results, metadata and residual_statistics, also saved in results.jls.
 """
 function run(; overrides=(;))
+    Base.exit_on_sigint(false) # a script otherwise exits at Ctrl-C without reaching the save below
     settings = validated_settings(overrides)
     # Every :unicycle run repeats this; the report's method notes carry it too.
     is_unicycle(settings) && @warn UNICYCLE_METRICS_NOTE
@@ -703,7 +704,6 @@ function run(; overrides=(;))
             # Warm-up results are discarded; every measured trial rebuilds its starts.
             for (trial, instance) in enumerate(instances)
                 record = solve_reduced_kkt(systems, trial, instance, settings)
-                push!(results, record)
                 for check in systems.checks
                     push!(record.checks, check_complete_kkt(record, systems, check, settings))
                     done += 1
@@ -711,6 +711,7 @@ function run(; overrides=(;))
                     record.reduced.accepted && print_progress(done, total, "checks")
                 end
                 record.reduced.accepted || print_progress(done, total, "checks")
+                push!(results, record)
                 # results.jls grows to hundreds of MB over a full run, so it is rewritten every 10 trials and
                 # after the last trial of each variant, not after every solve.
                 (trial % 10 == 0 || trial == length(instances)) && save()

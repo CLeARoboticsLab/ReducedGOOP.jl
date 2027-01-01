@@ -545,6 +545,7 @@ Writes results.jls (every 10 trials) and the CSV files to a new directory under 
 returns the run's directory, settings, instances, results and metadata.
 """
 function run(; overrides=(;))
+    Base.exit_on_sigint(false) # a script otherwise exits at Ctrl-C without reaching the save below
     settings = validated_settings(overrides)
     directory = run_directory(settings.output_dir)
     instances, results, metadata = Any[], Any[], Any[]
@@ -583,10 +584,8 @@ function run(; overrides=(;))
             # Warm-up results are discarded; every measured trial starts afresh.
             for (trial, instance) in enumerate(class_instances)
                 record = solve_reduced_kkt(systems, trial, instance, settings)
-                # `record.checks` is filled in place below. The record already in `results` sees each
-                # push, so every save stores the progress so far.
-                push!(results, record)
                 isnothing(systems.complete) || push!(record.checks, check_complete_kkt(record, systems, systems.complete, settings))
+                push!(results, record)
                 # results.jls grows to hundreds of MB over a full run, so it is rewritten every 10 trials and
                 # after the last trial of each class and K, not after every solve.
                 (trial % 10 == 0 || trial == length(class_instances)) && save()
@@ -949,6 +948,7 @@ function plot_results(directory)
         run_plotting_script(directory)
         println("Saved the figures and tables: $(joinpath(directory, "figures"))")
     catch err
+        err isa InterruptException && rethrow()
         @warn "Plotting failed; the results and CSV files are saved. Rerun plot_results(\"$directory\")." exception = err
     end
     directory

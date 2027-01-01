@@ -258,6 +258,7 @@ function plot_results(directory)
         MRG.run_plotting_script("--local-convergence", directory)
         println("Saved the figures: $(joinpath(directory, "figures"))")
     catch err
+        err isa InterruptException && rethrow()
         @warn "Plotting failed; the CSV files are saved. Rerun plot_results(\"$directory\")." exception = err
     end
     directory
