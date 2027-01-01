@@ -22,6 +22,7 @@ WGLMakie = "276b4fcb-3e11-5398-bf8b-a0c2d153d008"
 ReducedGOOP = {path = ".."}
 
 [compat]
+CairoMakie = "0.15"
 JLD2 = "0.6"
 GR = "=0.73.27"
 LaTeXStrings = "=1.4.1"

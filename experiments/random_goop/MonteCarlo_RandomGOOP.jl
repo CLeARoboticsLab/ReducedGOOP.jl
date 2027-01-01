@@ -190,7 +190,7 @@ function get_setup(class, num_levels, settings)
     (; problem, layout)
 end
 
-"θ and the initial guess of one instance: every solve, reduced or complete, starts at z = 0."
+"θ and the initial guess of one instance, or of its trial's record: every solve, reduced or complete, starts at z = 0."
 instance_inputs(instance, settings) =
     (; instance.θ, initial_guess=zeros(settings.num_players * settings.primal_dimension))
 
@@ -475,16 +475,16 @@ end
 trial_context(trial, class_name, num_levels) = "trial $trial, $class_name, K = $num_levels"
 
 """
-One trial's complete solve, with its verdict printed. It uses only the trial's initial guess, so it runs
-whether or not the reduced solve was accepted. An exception (in practice, LAPACK's SVD not converging)
-rejects the solve.
+One trial's complete solve, of the formulation `check` (`systems.complete`), with its verdict printed. It uses
+only the trial's initial guess, so it runs whether or not the reduced solve was accepted. An exception (in
+practice, LAPACK's SVD not converging) rejects the solve.
 """
-function check_complete_kkt(record, systems, instance, settings)
-    (; θ, reduced) = record
-    (; initial_guess) = instance_inputs(instance, settings)
+function check_complete_kkt(record, systems, check, settings)
+    (; reduced) = record
+    (; θ, initial_guess) = instance_inputs(record, settings)
     complete = try
         solve_system(
-            systems.complete,
+            check,
             systems.problem,
             θ,
             initial_guess,
@@ -492,7 +492,7 @@ function check_complete_kkt(record, systems, instance, settings)
             context=trial_context(record.trial, record.class, record.num_levels),
         )
     catch err
-        start = cold_initialization(systems.complete, initial_guess, θ, settings)
+        start = cold_initialization(check, initial_guess, θ, settings)
         validation = (;
             rms_K_ρ=NaN,
             rms_K₀=NaN,
@@ -506,7 +506,7 @@ function check_complete_kkt(record, systems, instance, settings)
         (;
             accepted=false,
             validation,
-            physical=start[systems.complete.kkt.primal_dims],
+            physical=start[check.kkt.primal_dims],
             solution=start,
             stages=Any[],
             best_stage=0,
@@ -531,8 +531,8 @@ function check_complete_kkt(record, systems, instance, settings)
     compared =
         category === :reduced_rejected ? " No accepted reduced solution to compare." :
         complete.accepted ? " ‖z_complete − z_reduced‖₂ = $(compact(metrics.absolute)) ($(replace(string(category), '_' => ' ')))." : ""
-    println(solve_verdict(system_label(systems.complete.name), complete, settings), compared)
-    (; formulation=systems.complete.name, result=complete, metrics, distance_fig3=fig3_distance(reduced, complete, systems, settings), category)
+    println(solve_verdict(system_label(check.name), complete, settings), compared)
+    (; formulation=check.name, result=complete, metrics, distance_fig3=fig3_distance(reduced, complete, systems, settings), category)
 end
 
 """
@@ -595,7 +595,7 @@ function run(; overrides=(;))
             # `record.checks` is filled in place below. The record already in `results` sees each
             # push, so every save stores the progress so far.
             push!(results, record)
-            isnothing(systems.complete) || push!(record.checks, check_complete_kkt(record, systems, instance, settings))
+            isnothing(systems.complete) || push!(record.checks, check_complete_kkt(record, systems, systems.complete, settings))
             # results.jls grows to hundreds of MB over a full run, so it is rewritten every 10 trials and
             # after the last trial of each class and K, not after every solve.
             (trial % 10 == 0 || trial == length(class_instances)) && save()
