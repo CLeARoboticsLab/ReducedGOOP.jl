@@ -24,7 +24,6 @@
 module Intersection
 
 using CairoMakie: CairoMakie
-using LaTeXStrings: @L_str
 using BlockArrays
 using JLD2, Distributions, Random
 using ReducedGOOP
@@ -390,7 +389,6 @@ function demo(;
     dynamics_model = Intersection.PlanarDoubleIntegrator()
     goop_version = :reduced
     solver = ReducedGOOP.ProjectedLM()
-    compute_warmstart = true # Whether to compute a warmstart trajectory via rollout (true) or load from file (false)
 
     # ── Problem parameters ─────────────────────────────────────────────────────
     num_players = 2
@@ -580,20 +578,12 @@ function demo(;
                 goal_position2,
                 obstacle_position,
             )
-        (; warmstart_solution) = @timeit TO "warmstart construction" if compute_warmstart
-            if warmstart == :yielding
-                build_yielding_warmstart(planning_horizon, dynamics,
-                    initial_state1, initial_state2, goal_position1; min_speed, max_speed)
-            else
-                build_default_warmstart(planning_horizon, dynamics,
-                    initial_state1, initial_state2)
-            end
+        (; warmstart_solution) = @timeit TO "warmstart construction" if warmstart == :yielding
+            build_yielding_warmstart(planning_horizon, dynamics,
+                initial_state1, initial_state2, goal_position1; min_speed, max_speed)
         else
-            (;
-                warmstart_solution = load(
-                    "experiments/solution_dict_instance_1_rho1.0e-5.jld2",
-                )["single_stored_object"]["x"][1:(num_players * primal_dimension)],
-            )
+            build_default_warmstart(planning_horizon, dynamics,
+                initial_state1, initial_state2)
         end
         rho_results = Pair{Float64,Any}[]
         stage_warmstart = warmstart_solution
@@ -968,16 +958,6 @@ function extract_player_strategies(
             dynamics.state_dimension,
             dynamics.control_dimension,
         )
-    end
-end
-
-function evaluate_preferences_at_solution(problem, x, θ)
-    x_block = BlockArray(collect(x), problem.primal_dims)
-    θ_block = BlockArray(collect(θ), problem.parameter_dims)
-    map(1:problem.num_players) do player
-        map(problem.preferences[player]) do preference
-            preference(x_block, θ_block)
-        end
     end
 end
 
